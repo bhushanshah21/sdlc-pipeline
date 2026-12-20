@@ -23,6 +23,17 @@ public sealed class FactoryPaths
 
     public string RunDirectory(Guid runId) => Path.Combine(RunsDirectory, runId.ToString("D"));
 
+    /// <summary>The QA audit folder for one attempt, relative to the run directory (forward slashes).</summary>
+    public static string QaAuditRelativeDirectory(int reviewCycle, int devAttempt) =>
+        $"qa/cycle-{reviewCycle + 1}-attempt-{Math.Max(1, devAttempt)}";
+
+    /// <summary>Absolute QA audit folder: screenshots/ and ui-audit-report.json are written here.</summary>
+    public string QaAuditDirectory(Guid runId, int reviewCycle, int devAttempt) =>
+        Path.GetFullPath(Path.Combine(RunDirectory(runId), QaAuditRelativeDirectory(reviewCycle, devAttempt)));
+
+    /// <summary>tools/playwright-audit/audit.mjs at the repository root.</summary>
+    public string AuditToolScript => Path.Combine(RepositoryRoot, "tools", "playwright-audit", "audit.mjs");
+
     /// <summary>Path relative to the repository root with forward slashes, for prompts and logs.</summary>
     public string Relative(string absolutePath) =>
         Path.GetRelativePath(RepositoryRoot, absolutePath).Replace('\\', '/');

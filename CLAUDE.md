@@ -46,5 +46,8 @@ validates every hand-off against `.sdlc/schemas/`, and pauses at human approval 
 ## Workflow stages
 
 Intake → Planning → **Awaiting Plan Approval** → Developing → QA Testing → Parallel Review
-(Codebase, Security, UI/UX) → **Awaiting PR Approval** → Completed. QA failure returns to Developing
-(max 3 dev attempts per review cycle); review changes return to Developing (max 2 review cycles).
+(Codebase, Security, UI/UX run concurrently on the same commit) → **Awaiting PR Approval** → Completed.
+A failed build, failing tests, a schema violation or a QA failure returns to Developing with the error trace
+(max 3 dev attempts per review cycle). Any **Critical** review finding returns to Developing with
+`rework_instructions.json` (max 2 review cycles); after that the run fails for a person to decide.
+Warnings and Suggestions never block.

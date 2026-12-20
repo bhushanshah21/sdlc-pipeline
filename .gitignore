@@ -43,3 +43,6 @@ secrets.json
 **/.pbi/localSettings.json
 **/.pbi/cache.abf
 *.pbix
+
+## Node (tools/playwright-audit)
+node_modules/

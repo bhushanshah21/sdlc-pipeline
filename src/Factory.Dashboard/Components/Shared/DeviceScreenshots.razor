@@ -1,0 +1,78 @@
+@using Factory.Dashboard.Endpoints
+@* Desktop / Tablet / Mobile previews captured by tools/playwright-audit during QA. *@
+@if (Qa is null || Qa.Screenshots.Count == 0)
+{
+    <MudText Typo="Typo.body2"><em>No screenshots yet. QA captures Desktop, Tablet and Mobile previews.</em></MudText>
+}
+else
+{
+    <MudText Typo="Typo.body2" Class="mb-2">
+        QA attempt @Qa.Attempt · commit <code>@(string.IsNullOrEmpty(Qa.CommitSha) ? "n/a" : Qa.CommitSha[..Math.Min(8, Qa.CommitSha.Length)])</code>
+        · @Qa.Accessibility.Count WCAG 2.1 AA violation(s) · @Qa.Screenshots.Count(s => s.HorizontalOverflow) page(s) with horizontal overflow
+    </MudText>
+    <MudTabs Elevation="0" Rounded="true" TabPanelsClass="pt-3" aria-label="Device previews">
+        @foreach (var device in Enum.GetValues<DeviceKind>())
+        {
+            var shots = Qa.Screenshots.Where(s => s.Device == device).ToList();
+            <MudTabPanel Text="@($"{device} ({ViewportLabel(device)})")" Disabled="@(shots.Count == 0)">
+                <MudGrid Spacing="3">
+                    @foreach (var shot in shots)
+                    {
+                        var violations = Qa.Accessibility.Where(a => a.Device == device && a.Route == shot.Route).ToList();
+                        <MudItem xs="12" md="@(device == DeviceKind.Desktop ? 12 : 6)" lg="@(device == DeviceKind.Mobile ? 4 : 6)">
+                            <MudPaper Outlined="true" Class="pa-3">
+                                <MudStack Row="true" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center" Spacing="1" Class="mb-2">
+                                    <MudText Typo="Typo.subtitle1" HtmlTag="h4"><code>@shot.Route</code></MudText>
+                                    @if (shot.HorizontalOverflow)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Error" Icon="@Icons.Material.Filled.SwapHoriz">Horizontal overflow</MudChip>
+                                    }
+                                    else
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined">No overflow</MudChip>
+                                    }
+                                    @if (shot.UndersizedTouchTargets > 0)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">@shot.UndersizedTouchTargets small touch target(s)</MudChip>
+                                    }
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                             Color="@(violations.Count > 0 ? Color.Warning : Color.Success)">@violations.Count WCAG violation(s)</MudChip>
+                                </MudStack>
+                                <a href="@ScreenshotEndpoints.UrlFor(RunId, shot.Path)" target="_blank" rel="noopener"
+                                   aria-label="@($"Open the full-size {device} screenshot of {shot.Route} in a new tab")">
+                                    <img class="device-shot" src="@ScreenshotEndpoints.UrlFor(RunId, shot.Path)" loading="lazy"
+                                         alt="@($"{device} screenshot ({shot.Width} by {shot.Height}) of {shot.Route}")" />
+                                </a>
+                                @if (violations.Count > 0)
+                                {
+                                    <ul class="mt-2 violation-list">
+                                        @foreach (var v in violations)
+                                        {
+                                            <li>
+                                                <strong>@v.Impact</strong> · @v.RuleId
+                                                @if (v.Wcag.Count > 0) { <span> (WCAG @string.Join(", ", v.Wcag))</span> }
+                                                : @v.Description (@v.NodeCount element(s))
+                                            </li>
+                                        }
+                                    </ul>
+                                }
+                            </MudPaper>
+                        </MudItem>
+                    }
+                </MudGrid>
+            </MudTabPanel>
+        }
+    </MudTabs>
+}
+
+@code {
+    [Parameter, EditorRequired] public Guid RunId { get; set; }
+    [Parameter] public QaReportArtifact? Qa { get; set; }
+
+    private static string ViewportLabel(DeviceKind device) => device switch
+    {
+        DeviceKind.Desktop => "1440×900",
+        DeviceKind.Tablet => "768×1024",
+        _ => "390×844",
+    };
+}

@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:enterprise-factory:schemas:03_dev_result",
   "title": "DevResultArtifact",
-  "description": "03_dev_result.json - what the Developer Agent changed in workspace/ on one attempt.",
+  "description": "03_dev_result.json - what the Developer Agent changed in workspace/ on one attempt. A failed build or failing tests send the run back to the developer (max 3 attempts per review cycle).",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schemaVersion", "runId", "attempt", "status", "summary", "changedFiles",
-    "migrations", "buildSucceeded", "testsAdded", "notes"
+    "schemaVersion", "runId", "attempt", "status", "summary", "branch", "commitSha", "changedFiles",
+    "migrations", "buildSucceeded", "testsSucceeded", "testsRun", "testsFailed", "testsAdded", "errorTrace", "notes"
   ],
   "properties": {
     "schemaVersion": { "type": "string", "const": "1.0" },
@@ -15,6 +15,8 @@
     "attempt": { "type": "integer", "minimum": 1, "maximum": 3 },
     "status": { "type": "string", "enum": ["Succeeded", "Partial", "Failed"] },
     "summary": { "type": "string" },
+    "branch": { "type": "string", "pattern": "^feat/[A-Za-z0-9._-]+$", "description": "Feature branch, feat/<ticket-id>." },
+    "commitSha": { "type": "string", "pattern": "^([0-9a-f]{7,40})?$", "description": "Commit with the change; empty only when nothing could be committed." },
     "changedFiles": {
       "type": "array",
       "items": {
@@ -40,8 +42,12 @@
         }
       }
     },
-    "buildSucceeded": { "type": "boolean" },
+    "buildSucceeded": { "type": "boolean", "description": "Result of dotnet build in workspace/." },
+    "testsSucceeded": { "type": "boolean", "description": "Result of dotnet test in workspace/." },
+    "testsRun": { "type": "integer", "minimum": 0 },
+    "testsFailed": { "type": "integer", "minimum": 0 },
     "testsAdded": { "type": "integer", "minimum": 0 },
+    "errorTrace": { "type": "string", "maxLength": 20000, "description": "Compiler or test failure output, trimmed. Empty when build and tests passed." },
     "notes": { "type": "array", "items": { "type": "string" } }
   }
 }

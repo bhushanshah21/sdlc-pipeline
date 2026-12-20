@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Factory.Contracts.Artifacts;
 using Factory.Contracts.Validation;
 using Factory.Orchestrator.Agents;
+using Factory.Orchestrator.Workflow;
 using Factory.Tests.Infrastructure;
 
 namespace Factory.Tests.Validation;
@@ -21,9 +22,21 @@ public sealed class SchemaValidationTests
         ArtifactKind.Plan => FactoryJson.Serialize(SampleArtifacts.Plan(RunId, "FEAT-001")),
         ArtifactKind.DevResult => FactoryJson.Serialize(SampleArtifacts.DevResult(RunId, 1)),
         ArtifactKind.QaReport => FactoryJson.Serialize(SampleArtifacts.QaReport(RunId, 2, QaVerdict.Fail)),
-        ArtifactKind.Review => FactoryJson.Serialize(SampleArtifacts.Review(RunId, 1, ReviewCategory.Security, ReviewVerdict.ChangesRequested)),
+        ArtifactKind.Review => FactoryJson.Serialize(SampleArtifacts.ScenarioReview(RunId, 1, ReviewCategory.UiUx, withCritical: true)),
+        ArtifactKind.ReworkInstructions => FactoryJson.Serialize(SampleRework()),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
+
+    private static ReworkInstructionsArtifact SampleRework()
+    {
+        var now = new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc);
+        var first = ReworkInstructionsBuilder.Append(null, RunId, "FEAT-001", "feat/FEAT-001", 0, 2,
+            ReworkInstructionsBuilder.ForDevFailure(null, "The build failed.", "error CS0103", 0, 1, now, fromVerification: false));
+        var review = ReviewAggregator.Merge(RunId, 1, "abc1234", [new ReviewerOutput(ReviewCategory.Security,
+            SampleArtifacts.ScenarioReview(RunId, 1, ReviewCategory.Security, withCritical: true))]);
+        return ReworkInstructionsBuilder.Append(first, RunId, "FEAT-001", "feat/FEAT-001", 1, 1,
+            ReworkInstructionsBuilder.ForReview(review, 0, 2, now));
+    }
 
     [Theory]
     [MemberData(nameof(Kinds))]

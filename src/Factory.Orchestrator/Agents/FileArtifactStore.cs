@@ -7,15 +7,26 @@ namespace Factory.Orchestrator.Agents;
 public interface IArtifactStore
 {
     Task WriteAsync(Guid runId, ArtifactKind kind, string json, CancellationToken cancellationToken);
+
+    /// <summary>Writes an extra JSON file (e.g. 05_review_security.json) to the run folder. No sub-folders.</summary>
+    Task WriteFileAsync(Guid runId, string fileName, string json, CancellationToken cancellationToken);
 }
 
 public sealed class FileArtifactStore(FactoryPaths paths) : IArtifactStore
 {
-    public async Task WriteAsync(Guid runId, ArtifactKind kind, string json, CancellationToken cancellationToken)
+    public Task WriteAsync(Guid runId, ArtifactKind kind, string json, CancellationToken cancellationToken) =>
+        WriteFileAsync(runId, kind.FileName(), json, cancellationToken);
+
+    public async Task WriteFileAsync(Guid runId, string fileName, string json, CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(fileName) || fileName != Path.GetFileName(fileName) || !fileName.EndsWith(".json", StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"'{fileName}' must be a plain .json file name.", nameof(fileName));
+        }
+
         var dir = paths.RunDirectory(runId);
         Directory.CreateDirectory(dir);
-        var path = Path.Combine(dir, kind.FileName());
+        var path = Path.Combine(dir, fileName);
         var temp = path + ".tmp";
         await File.WriteAllTextAsync(temp, json, cancellationToken).ConfigureAwait(false);
         File.Move(temp, path, overwrite: true);

@@ -4,8 +4,9 @@
   `Factory.Contracts` at build time and passed to `claude --json-schema`, so the agents, the
   validator and the C# DTOs share one definition. Tests fail if the DTOs drift from the schemas.
 - `runs/<runId>/` – validated artifacts written by the orchestrator (`01_intake.json` …
-  `05_review.json`). The Intake Agent reads earlier runs here to detect duplicate work.
-  Run folders are git-ignored.
+  `05_combined_review.json`, `rework_instructions.json`) and the QA audit folders
+  (`qa/cycle-<n>-attempt-<n>/screenshots/<device>/*.png` + `ui-audit-report.json`). The Intake Agent reads
+  earlier runs here to detect duplicate work. Run folders are git-ignored.
 
 | File | Producer | Schema |
 | --- | --- | --- |
@@ -13,4 +14,6 @@
 | `02_plan.json` | planner agent | `schemas/02_plan.schema.json` |
 | `03_dev_result.json` | developer agent | `schemas/03_dev_result.schema.json` |
 | `04_qa_report.json` | qa agent | `schemas/04_qa_report.schema.json` |
-| `05_review.json` | codebase, security and UI/UX reviewers (merged) | `schemas/05_review.schema.json` |
+| `05_review_codebase.json`, `05_review_security.json`, `05_review_uiux.json` | one reviewer each, in parallel | `schemas/05_review.schema.json` |
+| `05_combined_review.json` | orchestrator (fan-in of the three reviews) | `schemas/05_review.schema.json` |
+| `rework_instructions.json` | orchestrator, whenever work goes back to the developer (cumulative history) | `schemas/06_rework_instructions.schema.json` |

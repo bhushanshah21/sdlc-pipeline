@@ -2,18 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:enterprise-factory:schemas:04_qa_report",
   "title": "QaReportArtifact",
-  "description": "04_qa_report.json - the QA Agent's verdict. A Fail sends the run back to Developing (max 3 dev attempts).",
+  "description": "04_qa_report.json - the QA Agent's verdict plus the multi-device (Desktop/Tablet/Mobile) and WCAG 2.1 AA audit. A Fail sends the run back to Developing (max 3 dev attempts).",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schemaVersion", "runId", "attempt", "verdict", "testsRun", "testsPassed",
-    "testsFailed", "failures", "reworkInstructions"
+    "schemaVersion", "runId", "attempt", "verdict", "commitSha", "testsRun", "testsPassed", "testsFailed", "failures",
+    "migrationChecks", "appStarted", "auditDirectory", "screenshots", "accessibility", "reworkInstructions"
   ],
   "properties": {
     "schemaVersion": { "type": "string", "const": "1.0" },
     "runId": { "type": "string", "format": "uuid" },
     "attempt": { "type": "integer", "minimum": 1, "maximum": 3 },
     "verdict": { "type": "string", "enum": ["Pass", "Fail"] },
+    "commitSha": { "type": "string", "pattern": "^([0-9a-f]{7,40})?$" },
     "testsRun": { "type": "integer", "minimum": 0 },
     "testsPassed": { "type": "integer", "minimum": 0 },
     "testsFailed": { "type": "integer", "minimum": 0 },
@@ -30,9 +31,61 @@
         }
       }
     },
+    "migrationChecks": {
+      "type": "array",
+      "description": "Destructive-DDL scan (DROP / TRUNCATE / unfiltered DELETE) of every SQL script and migration in the change.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "destructive", "statements"],
+        "properties": {
+          "file": { "type": "string" },
+          "destructive": { "type": "boolean" },
+          "statements": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "appStarted": { "type": "boolean" },
+    "auditDirectory": { "type": "string", "description": "Folder relative to .sdlc/runs/<runId>/ holding screenshots/ and ui-audit-report.json." },
+    "screenshots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["route", "device", "width", "height", "path", "horizontalOverflow", "undersizedTouchTargets"],
+        "properties": {
+          "route": { "type": "string" },
+          "device": { "$ref": "#/$defs/device" },
+          "width": { "type": "integer", "minimum": 1 },
+          "height": { "type": "integer", "minimum": 1 },
+          "path": { "type": "string", "pattern": "^[A-Za-z0-9._/-]+\\.png$", "description": "Relative to .sdlc/runs/<runId>/." },
+          "horizontalOverflow": { "type": "boolean" },
+          "undersizedTouchTargets": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "accessibility": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["route", "device", "ruleId", "impact", "wcag", "description", "helpUrl", "nodeCount"],
+        "properties": {
+          "route": { "type": "string" },
+          "device": { "$ref": "#/$defs/device" },
+          "ruleId": { "type": "string" },
+          "impact": { "type": "string", "enum": ["Critical", "Serious", "Moderate", "Minor"] },
+          "wcag": { "type": "array", "items": { "type": "string", "pattern": "^[1-4]\\.[0-9]+\\.[0-9]+$" } },
+          "description": { "type": "string" },
+          "helpUrl": { "type": "string" },
+          "nodeCount": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
     "reworkInstructions": { "type": "string", "description": "Required guidance for the developer when verdict is Fail." }
   },
   "$defs": {
-    "severity": { "type": "string", "enum": ["Info", "Low", "Medium", "High", "Critical"] }
+    "severity": { "type": "string", "enum": ["Info", "Low", "Medium", "High", "Critical"] },
+    "device": { "type": "string", "enum": ["Desktop", "Tablet", "Mobile"] }
   }
 }

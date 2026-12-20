@@ -28,9 +28,18 @@ else
         }
     </MudStack>
 
+    <div aria-live="polite" class="visually-hidden">Dev attempt @_run.DevAttempts of @WorkflowLimits.MaxDevAttempts, review cycle @_run.ReviewCycles of @WorkflowLimits.MaxReviewCycles.</div>
     <MudGrid Spacing="3" Class="mb-2">
-        <MudItem xs="6" sm="4" md="2"><Metric Label="Dev attempts" Value="@($"{_run.DevAttempts} / {WorkflowLimits.MaxDevAttempts}")" /></MudItem>
-        <MudItem xs="6" sm="4" md="2"><Metric Label="Review cycles" Value="@($"{_run.ReviewCycles} / {WorkflowLimits.MaxReviewCycles}")" /></MudItem>
+        <MudItem xs="6" sm="4" md="2">
+            <Metric Label="Dev attempt" Value="@($"{_run.DevAttempts}/{WorkflowLimits.MaxDevAttempts}")" />
+            <MudProgressLinear Value="@(100.0 * _run.DevAttempts / WorkflowLimits.MaxDevAttempts)" Class="mt-1" aria-hidden="true"
+                               Color="@(_run.DevAttempts >= WorkflowLimits.MaxDevAttempts ? Color.Error : Color.Primary)" />
+        </MudItem>
+        <MudItem xs="6" sm="4" md="2">
+            <Metric Label="Review cycle (rework used)" Value="@($"{_run.ReviewCycles}/{WorkflowLimits.MaxReviewCycles}")" />
+            <MudProgressLinear Value="@(100.0 * _run.ReviewCycles / WorkflowLimits.MaxReviewCycles)" Class="mt-1" aria-hidden="true"
+                               Color="@(_run.ReviewCycles >= WorkflowLimits.MaxReviewCycles ? Color.Error : Color.Primary)" />
+        </MudItem>
         <MudItem xs="6" sm="4" md="2"><Metric Label="Plan revisions" Value="@_run.PlanRevisions.ToString()" /></MudItem>
         <MudItem xs="6" sm="4" md="2"><Metric Label="Tokens in / out" Value="@($"{_run.TotalInputTokens:N0} / {_run.TotalOutputTokens:N0}")" /></MudItem>
         <MudItem xs="6" sm="4" md="2"><Metric Label="Cost (USD)" Value="@_run.TotalCostUsd.ToString("0.0000")" /></MudItem>
@@ -56,21 +65,59 @@ else
     <MudPaper Class="pa-4 mb-4" Elevation="1">
         <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Controls</MudText>
         <MudGrid Spacing="3">
-            @if (_run.Stage.IsApprovalGate())
+            @if (_run.Stage == WorkflowStage.AwaitingPrApproval)
             {
                 <MudItem xs="12" md="6">
-                    <MudText Typo="Typo.subtitle1" Class="mb-1">
-                        @(_run.Stage == WorkflowStage.AwaitingPlanApproval ? "Review the plan (02_plan.json)" : "Review the change (03-05 artifacts)")
-                    </MudText>
+                    <MudText Typo="Typo.subtitle1" Class="mb-1">Review the change before completing</MudText>
+                    @if (_dev is not null)
+                    {
+                        <MudText Typo="Typo.body2">Branch <code>@_dev.Branch</code> · commit <code>@ShortSha(_dev.CommitSha)</code></MudText>
+                    }
+                    @if (_review is not null)
+                    {
+                        var tally = ReviewAggregator.Tally(_review);
+                        <MudText Typo="Typo.body2" Class="mb-2">
+                            Parallel review: @tally.Critical Critical, @tally.Warning Warning, @tally.Suggestion Suggestion.
+                        </MudText>
+                    }
+                    <MudTextField T="string" @bind-Value="_comment" Label="Approval comment (optional)" Variant="Variant.Outlined" Class="mb-2" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.DoneAll"
+                               Disabled="_busy" OnClick="ApproveAsync">Approve &amp; Complete PR</MudButton>
+                    <MudText Typo="Typo.caption" HtmlTag="div" Class="mt-1">Marks @_run.ItemId as Completed in backlog/.</MudText>
+                </MudItem>
+            }
+            else if (_run.Stage == WorkflowStage.AwaitingPlanApproval)
+            {
+                <MudItem xs="12" md="6">
+                    <MudText Typo="Typo.subtitle1" Class="mb-1">Review the plan (02_plan.json)</MudText>
                     <MudTextField T="string" @bind-Value="_comment" Label="Approval comment (optional)" Variant="Variant.Outlined" Class="mb-2" />
                     <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.Check"
-                               Disabled="_busy" OnClick="ApproveAsync">Approve</MudButton>
+                               Disabled="_busy" OnClick="ApproveAsync">Approve plan</MudButton>
                 </MudItem>
+            }
+            @if (_run.Stage.IsApprovalGate())
+            {
                 <MudItem xs="12" md="6">
                     <MudTextField T="string" @bind-Value="_feedback" Label="Rejection feedback for the agent" Lines="3"
                                   Variant="Variant.Outlined" Class="mb-2" HelperText="Required. Sent to the planner or developer." />
                     <MudButton Variant="Variant.Filled" Color="Color.Error" StartIcon="@Icons.Material.Filled.Close"
                                Disabled="@(_busy || string.IsNullOrWhiteSpace(_feedback))" OnClick="RejectAsync">Reject with feedback</MudButton>
+                </MudItem>
+            }
+            @if (_run.Stage == WorkflowStage.Failed)
+            {
+                <MudItem xs="12">
+                    <MudText Typo="Typo.subtitle1" Class="mb-1">Resume from stage</MudText>
+                    <MudStack Row="true" Wrap="Wrap.Wrap" Spacing="2">
+                        @foreach (var stage in ResumableStages.Where(s => WorkflowEngine.MissingArtifactsFor(_run, s).Count == 0))
+                        {
+                            var target = stage;
+                            <MudButton Variant="@(target == _run.FailedAtStage ? Variant.Filled : Variant.Outlined)" Color="Color.Primary"
+                                       StartIcon="@Icons.Material.Filled.Replay" Disabled="@(_busy || _run.IsExecuting)"
+                                       OnClick="@(() => ResumeAtAsync(target))">Resume from @target.ToDisplayName()</MudButton>
+                        }
+                    </MudStack>
+                    <MudText Typo="Typo.caption">The failed stage is highlighted. Resuming Developing after 3 failed attempts grants 3 fresh attempts.</MudText>
                 </MudItem>
             }
             <MudItem xs="12" md="6">
@@ -90,7 +137,46 @@ else
         </MudGrid>
     </MudPaper>
 
-    <MudTabs Elevation="1" Rounded="true" TabPanelsClass="pa-4" ApplyEffectsToContainer="true">
+    <MudTabs Elevation="1" Rounded="true" TabPanelsClass="pa-4" ApplyEffectsToContainer="true" @bind-ActivePanelIndex="_tab">
+        <MudTabPanel Text="@($"Review findings{(_review is null ? "" : $" ({ReviewAggregator.Tally(_review).Total})")}")">
+            <ReviewFindings Review="_review" />
+        </MudTabPanel>
+        <MudTabPanel Text="Device previews">
+            <DeviceScreenshots RunId="RunId" Qa="_qa" />
+        </MudTabPanel>
+        <MudTabPanel Text="@($"Rework history ({(_rework is null ? 0 : _rework.History.Count + 1)})")">
+            @if (_rework is null)
+            {
+                <MudText Typo="Typo.body2"><em>No rework so far.</em></MudText>
+            }
+            else
+            {
+                <MudTimeline TimelinePosition="TimelinePosition.Start" aria-label="Rework history">
+                    @foreach (var entry in _rework.History.Append(_rework.Current).Reverse())
+                    {
+                        <MudTimelineItem Color="@(entry == _rework.Current ? Color.Warning : Color.Default)" Size="Size.Small">
+                            <MudText Typo="Typo.subtitle2" HtmlTag="h3">
+                                #@entry.Sequence @entry.Trigger · review cycle @(entry.ReviewCycle + 1) · after dev attempt @entry.DevAttempt
+                            </MudText>
+                            <MudText Typo="Typo.body2">@entry.Summary</MudText>
+                            @if (entry.Items.Count > 0)
+                            {
+                                <ul class="violation-list">
+                                    @foreach (var item in entry.Items)
+                                    {
+                                        <li><strong>@(item.Required ? "Must fix" : "Should fix")</strong> (@item.Source) @item.Title@(string.IsNullOrEmpty(item.File) ? "" : $" — {item.File}{(item.Line is null ? "" : $":{item.Line}")}"): @item.Fix</li>
+                                    }
+                                </ul>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(entry.ErrorTrace))
+                            {
+                                <pre class="json-block">@entry.ErrorTrace</pre>
+                            }
+                        </MudTimelineItem>
+                    }
+                </MudTimeline>
+            }
+        </MudTabPanel>
         <MudTabPanel Text="Artifacts">
             <MudExpansionPanels MultiExpansion="true" Elevation="0">
                 <MudExpansionPanel Text="01_intake.json" Expanded="@(_run.IntakeJson is not null && _run.PlanJson is null)">
@@ -105,8 +191,11 @@ else
                 <MudExpansionPanel Text="04_qa_report.json">
                     <JsonBlock Json="@_run.QaReportJson" Label="QA report artifact" />
                 </MudExpansionPanel>
-                <MudExpansionPanel Text="05_review.json" Expanded="@(_run.Stage == WorkflowStage.AwaitingPrApproval)">
-                    <JsonBlock Json="@_run.ReviewJson" Label="Review artifact" />
+                <MudExpansionPanel Text="05_combined_review.json">
+                    <JsonBlock Json="@_run.ReviewJson" Label="Combined review artifact" />
+                </MudExpansionPanel>
+                <MudExpansionPanel Text="rework_instructions.json">
+                    <JsonBlock Json="@_run.ReworkJson" Label="Rework instructions" EmptyText="No rework so far." />
                 </MudExpansionPanel>
             </MudExpansionPanels>
             @if (!string.IsNullOrWhiteSpace(_run.PendingFeedback))
@@ -202,6 +291,11 @@ else
         Enum.GetValues<WorkflowStage>().Where(WorkflowStateMachine.IsResumableStage).ToList();
 
     private WorkflowRun? _run;
+    private DevResultArtifact? _dev;
+    private QaReportArtifact? _qa;
+    private ReviewReportArtifact? _review;
+    private ReworkInstructionsArtifact? _rework;
+    private int _tab = -1;
     private string? _error;
     private bool _busy;
     private string? _comment;
@@ -228,6 +322,16 @@ else
             }
 
             _error = null;
+            _dev = TryParse<DevResultArtifact>(_run.DevResultJson);
+            _qa = TryParse<QaReportArtifact>(_run.QaReportJson);
+            _review = TryParse<ReviewReportArtifact>(_run.ReviewJson);
+            _rework = TryParse<ReworkInstructionsArtifact>(_run.ReworkJson);
+            if (_tab < 0)
+            {
+                // Open on what matters at this stage: findings at the PR gate, artifacts elsewhere.
+                _tab = _run.Stage == WorkflowStage.AwaitingPrApproval || (_run.Stage == WorkflowStage.Failed && _review is not null) ? 0 : 3;
+            }
+
             _crumbs =
             [
                 new BreadcrumbItem("Pipeline", href: "pipeline"),
@@ -247,6 +351,28 @@ else
     private Task ApproveAsync() => ActAsync(() => Engine.ApproveAsync(RunId, Environment.UserName, _comment), "Approved.");
 
     private Task RejectAsync() => ActAsync(() => Engine.RejectAsync(RunId, Environment.UserName, _feedback!), "Rejected and sent back with your feedback.");
+
+    private Task ResumeAtAsync(WorkflowStage stage) => ActAsync(() => Engine.ResumeFromStepAsync(RunId, stage, Environment.UserName),
+        $"Resuming at {stage.ToDisplayName()}.");
+
+    private static T? TryParse<T>(string? json) where T : class
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return FactoryJson.Deserialize<T>(json);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null; // Older artifact shape; the raw JSON is still shown under Artifacts.
+        }
+    }
+
+    private static string ShortSha(string sha) => string.IsNullOrEmpty(sha) ? "n/a" : sha[..Math.Min(8, sha.Length)];
 
     private Task ResumeAsync() => ActAsync(() => Engine.ResumeFromStepAsync(RunId, _resumeStage, Environment.UserName),
         $"Resuming at {_resumeStage.ToDisplayName()}.");

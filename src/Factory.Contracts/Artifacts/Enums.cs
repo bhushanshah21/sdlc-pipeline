@@ -34,3 +34,18 @@ public enum ReviewCategory { Codebase, Security, UiUx }
 public enum ReviewVerdict { Approved, ChangesRequested }
 
 public enum FindingSeverity { Info, Low, Medium, High, Critical }
+
+/// <summary>Severity of a reviewer finding. Any Critical finding sends the run back to development.</summary>
+public enum ReviewSeverity { Critical, Warning, Suggestion }
+
+/// <summary>The three device viewports the QA audit captures.</summary>
+public enum DeviceKind { Desktop, Tablet, Mobile }
+
+/// <summary>axe-core impact levels, PascalCase.</summary>
+public enum AccessibilityImpact { Critical, Serious, Moderate, Minor }
+
+/// <summary>What sent a run back to the developer.</summary>
+public enum ReworkTrigger { DevFailure, BuildVerification, QaFailure, ReviewCritical, PrRejected }
+
+/// <summary>Who raised a rework item.</summary>
+public enum ReworkSource { Developer, Build, Qa, Codebase, Security, UiUx, Human }

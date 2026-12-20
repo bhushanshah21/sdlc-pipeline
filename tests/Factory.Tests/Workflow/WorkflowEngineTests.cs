@@ -72,7 +72,9 @@ public sealed class WorkflowEngineTests : IDisposable
         Assert.NotNull(done.CompletedUtc);
         Assert.Equal(BacklogStatus.Completed, (await _h.Intake.GetItemAsync("FEAT-001"))!.Status);
         Assert.Contains(done.Steps, s => s.Outcome == StepOutcome.Approved && s.Message!.Contains("Looks good", StringComparison.Ordinal));
-        Assert.True(File.Exists(Path.Combine(_h.Paths.RunDirectory(id), "05_review.json")));
+        Assert.True(File.Exists(Path.Combine(_h.Paths.RunDirectory(id), "05_combined_review.json")));
+        Assert.All(["05_review_codebase.json", "05_review_security.json", "05_review_uiux.json"],
+            f => Assert.True(File.Exists(Path.Combine(_h.Paths.RunDirectory(id), f)), f));
     }
 
     [Fact]

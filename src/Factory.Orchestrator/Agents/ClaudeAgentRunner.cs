@@ -75,7 +75,7 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
                 arguments,
                 _paths.WorkspaceDirectory,
                 prompt,
-                TimeSpan.FromSeconds(Math.Max(1, _options.TimeoutSeconds)));
+                TimeSpan.FromSeconds(Math.Max(1, TimeoutFor(invocation.AgentName))));
 
             ProcessResult process;
             try
@@ -93,7 +93,7 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
 
             if (process.TimedOut)
             {
-                return Fail(AgentFailureKind.TimedOut, $"Agent '{invocation.AgentName}' timed out after {_options.TimeoutSeconds}s.",
+                return Fail(AgentFailureKind.TimedOut, $"Agent '{invocation.AgentName}' timed out after {TimeoutFor(invocation.AgentName)}s.",
                     total.Elapsed, usage, attempt, process.ExitCode, raw);
             }
 
@@ -179,21 +179,35 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
             args.Add(options.Model);
         }
 
-        if (!string.IsNullOrWhiteSpace(options.PermissionMode))
+        options.Agents.TryGetValue(agentName, out var agent);
+        var permissionMode = string.IsNullOrWhiteSpace(agent?.PermissionMode) ? options.PermissionMode : agent.PermissionMode;
+        if (!string.IsNullOrWhiteSpace(permissionMode))
         {
             args.Add("--permission-mode");
-            args.Add(options.PermissionMode);
+            args.Add(permissionMode);
         }
 
-        if (options.MaxTurns is > 0)
+        if (agent is { AllowedTools.Count: > 0 })
+        {
+            args.Add("--allowedTools");
+            args.AddRange(agent.AllowedTools);
+        }
+
+        var maxTurns = agent?.MaxTurns ?? options.MaxTurns;
+        if (maxTurns is > 0)
         {
             args.Add("--max-turns");
-            args.Add(options.MaxTurns.Value.ToString(CultureInfo.InvariantCulture));
+            args.Add(maxTurns.Value.ToString(CultureInfo.InvariantCulture));
         }
 
         args.AddRange(options.ExtraArguments);
         return args;
     }
+
+    private int TimeoutFor(string agentName) =>
+        _options.Agents.TryGetValue(agentName, out var agent) && agent.TimeoutSeconds is > 0
+            ? agent.TimeoutSeconds.Value
+            : _options.TimeoutSeconds;
 
     internal static string BuildRetryPrompt(string originalPrompt, IReadOnlyList<string> errors)
     {
