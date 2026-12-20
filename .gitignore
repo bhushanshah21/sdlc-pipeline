@@ -1,0 +1,45 @@
+## .NET build output
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+artifacts/
+TestResults/
+*.trx
+coverage*.xml
+*.coverage
+
+## IDEs and editors
+.vs/
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.user
+*.suo
+*.userprefs
+*.swp
+.DS_Store
+Thumbs.db
+
+## NuGet
+*.nupkg
+*.snupkg
+.nuget/packages/
+
+## Local secrets and environment
+.env
+*.env.local
+appsettings.*.local.json
+secrets.json
+
+## Factory run artifacts (keep the folder)
+.sdlc/runs/*
+!.sdlc/runs/.gitkeep
+
+## Claude Code local, per-user settings
+.claude/settings.local.json
+
+## Power BI caches (commit .pbip projects, never caches or .pbix)
+**/.pbi/localSettings.json
+**/.pbi/cache.abf
+*.pbix
