@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enterprise-factory:schemas:03_dev_result",
+  "title": "DevResultArtifact",
+  "description": "03_dev_result.json - what the Developer Agent changed in workspace/ on one attempt.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "runId", "attempt", "status", "summary", "changedFiles",
+    "migrations", "buildSucceeded", "testsAdded", "notes"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0" },
+    "runId": { "type": "string", "format": "uuid" },
+    "attempt": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "status": { "type": "string", "enum": ["Succeeded", "Partial", "Failed"] },
+    "summary": { "type": "string" },
+    "changedFiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "changeType", "description"],
+        "properties": {
+          "path": { "type": "string" },
+          "changeType": { "type": "string", "enum": ["Create", "Modify", "Delete"] },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "migrations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "idempotent"],
+        "properties": {
+          "name": { "type": "string" },
+          "idempotent": { "type": "boolean", "const": true, "description": "Only idempotent migrations are allowed." }
+        }
+      }
+    },
+    "buildSucceeded": { "type": "boolean" },
+    "testsAdded": { "type": "integer", "minimum": 0 },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enterprise-factory:schemas:01_intake",
+  "title": "IntakeArtifact",
+  "description": "01_intake.json - the Intake Agent's normalised, classified view of one backlog item.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "runId", "itemId", "source", "itemType", "priority", "title",
+    "summary", "acceptanceCriteria", "affectedLayers", "duplicateCheck", "classificationRationale"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0" },
+    "runId": { "type": "string", "format": "uuid", "description": "Workflow run id supplied in the prompt." },
+    "itemId": { "type": "string", "description": "Backlog item id, e.g. FEAT-001." },
+    "source": { "type": "string", "description": "Intake provider name, e.g. markdown, jira, freshdesk." },
+    "itemType": { "type": "string", "enum": ["Feature", "Bug", "Chore", "Spike"] },
+    "priority": { "type": "string", "enum": ["Critical", "High", "Medium", "Low"] },
+    "title": { "type": "string" },
+    "summary": { "type": "string", "description": "Two to four sentences restating the request in plain language." },
+    "acceptanceCriteria": { "type": "array", "items": { "type": "string" } },
+    "affectedLayers": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/stackLayer" }
+    },
+    "duplicateCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["isDuplicate", "overlappingRunIds", "notes"],
+      "properties": {
+        "isDuplicate": { "type": "boolean" },
+        "overlappingRunIds": { "type": "array", "items": { "type": "string" } },
+        "notes": { "type": "string" }
+      }
+    },
+    "classificationRationale": { "type": "string" }
+  },
+  "$defs": {
+    "stackLayer": { "type": "string", "enum": ["Blazor", "SQL", "SSRS", "PowerBI"] }
+  }
+}

@@ -1,0 +1,62 @@
+@page "/sales"
+@inject IDbContextFactory<SalesDbContext> DbFactory
+
+<PageTitle>Sales</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" GutterBottom="true">Sales orders</MudText>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Warning" role="alert">@_error</MudAlert>
+}
+else
+{
+    <MudGrid>
+        <MudItem xs="12">
+            <MudTable Items="_orders" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Loading="_loading" aria-label="Sales orders">
+                <HeaderContent>
+                    <MudTh>Order</MudTh>
+                    <MudTh>Customer</MudTh>
+                    <MudTh>Region</MudTh>
+                    <MudTh>Date</MudTh>
+                    <MudTh Style="text-align:right">Total</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="Order">@context.SalesOrderId</MudTd>
+                    <MudTd DataLabel="Customer">@context.Customer?.Name</MudTd>
+                    <MudTd DataLabel="Region">@context.Customer?.Region</MudTd>
+                    @* Known issue BUG-001: shows the UTC date instead of the user's local date. *@
+                    <MudTd DataLabel="Date">@context.OrderDateUtc.ToString("yyyy-MM-dd")</MudTd>
+                    <MudTd DataLabel="Total" Style="text-align:right">@context.TotalAmount.ToString("C")</MudTd>
+                </RowTemplate>
+            </MudTable>
+        </MudItem>
+    </MudGrid>
+}
+
+@code {
+    private List<SalesOrder> _orders = [];
+    private bool _loading = true;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            _orders = await db.SalesOrders.AsNoTracking()
+                .Include(o => o.Customer)
+                .OrderByDescending(o => o.OrderDateUtc)
+                .Take(200)
+                .ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load sales data. Run the scripts in Database/ first. ({ex.Message})";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+}

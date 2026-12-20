@@ -1,0 +1,113 @@
+@page "/pipeline"
+@implements IAsyncDisposable
+@inject WorkflowQueries Queries
+@inject IRunNotifier Notifier
+
+<PageTitle>Pipeline Board · Enterprise Factory</PageTitle>
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mb-2">
+    <MudText Typo="Typo.h4" HtmlTag="h1">Pipeline Board</MudText>
+    <MudText Typo="Typo.caption" aria-live="polite">Updated @_lastRefresh.ToLocalTime().ToString("T")</MudText>
+</MudStack>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4" role="alert">@_error</MudAlert>
+}
+
+<div class="kanban" role="list" aria-label="Workflow stages">
+    @foreach (var stage in Columns)
+    {
+        var runs = _runs.Where(r => r.Stage == stage).ToList();
+        <section role="listitem" aria-labelledby="@($"col-{stage}")"
+                 class="@($"kanban-column {(stage.IsApprovalGate() ? "gate" : "")} {(stage == WorkflowStage.Failed ? "failed" : "")}")">
+            <MudPaper Elevation="1" Class="pa-2" Style="background: var(--mud-palette-background-gray);">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2 px-1">
+                    <MudText Typo="Typo.subtitle1" HtmlTag="h2" id="@($"col-{stage}")"><strong>@stage.ToDisplayName()</strong></MudText>
+                    <MudChip T="int" Size="Size.Small" Value="runs.Count">@runs.Count</MudChip>
+                </MudStack>
+                @foreach (var run in runs)
+                {
+                    <a class="kanban-card-link mb-2" href="@($"runs/{run.Id}")" aria-label="@($"{run.ItemId}: {run.ItemTitle}, {stage.ToDisplayName()}")">
+                        <MudCard Elevation="2" Class="mb-2">
+                            <MudCardContent Class="pa-3">
+                                <MudText Typo="Typo.caption"><strong>@run.ItemId</strong> · @run.ItemType</MudText>
+                                <MudText Typo="Typo.body2" Class="mb-1">@run.ItemTitle</MudText>
+                                <MudStack Row="true" Spacing="1" Wrap="Wrap.Wrap">
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Dev @run.DevAttempts/@WorkflowLimits.MaxDevAttempts</MudChip>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Review @run.ReviewCycles/@WorkflowLimits.MaxReviewCycles</MudChip>
+                                    @if (run.FailedAtStage is { } failedAt)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Error">at @failedAt.ToDisplayName()</MudChip>
+                                    }
+                                </MudStack>
+                                @if (run.IsExecuting)
+                                {
+                                    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mt-2" aria-label="Agent running" />
+                                }
+                                <MudText Typo="Typo.caption" Class="mt-1">@run.UpdatedUtc.ToLocalTime().ToString("g")</MudText>
+                            </MudCardContent>
+                        </MudCard>
+                    </a>
+                }
+            </MudPaper>
+        </section>
+    }
+</div>
+
+@code {
+    private static readonly IReadOnlyList<WorkflowStage> Columns = [.. WorkflowStageExtensions.PipelineOrder, WorkflowStage.Failed];
+
+    private IReadOnlyList<RunSummary> _runs = [];
+    private string? _error;
+    private DateTime _lastRefresh = DateTime.UtcNow;
+    private PeriodicTimer? _timer;
+    private readonly CancellationTokenSource _cts = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        Notifier.RunChanged += OnRunChanged;
+        await LoadAsync();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        _ = PollAsync();
+    }
+
+    private async Task PollAsync()
+    {
+        try
+        {
+            while (_timer is not null && await _timer.WaitForNextTickAsync(_cts.Token))
+            {
+                await InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _runs = await Queries.GetRunsAsync();
+            _error = null;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load runs: {ex.Message}";
+        }
+
+        _lastRefresh = DateTime.UtcNow;
+    }
+
+    private void OnRunChanged(object? sender, Guid runId) => _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+
+    public async ValueTask DisposeAsync()
+    {
+        Notifier.RunChanged -= OnRunChanged;
+        await _cts.CancelAsync();
+        _timer?.Dispose();
+        _cts.Dispose();
+    }
+}
