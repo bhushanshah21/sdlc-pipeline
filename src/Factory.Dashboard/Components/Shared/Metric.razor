@@ -1,0 +1,9 @@
+<MudPaper Elevation="0" Outlined="true" Class="pa-2" Style="height: 100%;">
+    <MudText Typo="Typo.caption" HtmlTag="div">@Label</MudText>
+    <MudText Typo="Typo.subtitle1" HtmlTag="div" Style="word-break: break-word;"><strong>@Value</strong></MudText>
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public string Value { get; set; } = "";
+}

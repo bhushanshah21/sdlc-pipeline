@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enterprise-factory:schemas:02_plan",
+  "title": "PlanArtifact",
+  "description": "02_plan.json - the Planner Agent's implementation plan. A human approves it before development starts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "runId", "itemId", "summary", "estimatedComplexity", "impactedComponents",
+    "impactedTables", "impactedReports", "tasks", "risks", "clarifyingQuestions", "testStrategy"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0" },
+    "runId": { "type": "string", "format": "uuid" },
+    "itemId": { "type": "string" },
+    "summary": { "type": "string" },
+    "estimatedComplexity": { "type": "string", "enum": ["Low", "Medium", "High"] },
+    "impactedComponents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "layer", "changeType", "description"],
+        "properties": {
+          "path": { "type": "string", "description": "Path relative to workspace/." },
+          "layer": { "$ref": "#/$defs/stackLayer" },
+          "changeType": { "$ref": "#/$defs/changeType" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "impactedTables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema", "name", "changeType", "description"],
+        "properties": {
+          "schema": { "type": "string" },
+          "name": { "type": "string" },
+          "changeType": { "$ref": "#/$defs/changeType" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "impactedReports": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "kind", "changeType", "description"],
+        "properties": {
+          "path": { "type": "string" },
+          "kind": { "type": "string", "enum": ["SSRS", "PowerBI"] },
+          "changeType": { "$ref": "#/$defs/changeType" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "description", "layer", "dependsOn"],
+        "properties": {
+          "id": { "type": "string", "description": "Short task id, e.g. T1." },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "layer": { "$ref": "#/$defs/stackLayer" },
+          "dependsOn": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "risks": { "type": "array", "items": { "type": "string" } },
+    "clarifyingQuestions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["question", "reason", "blocking"],
+        "properties": {
+          "question": { "type": "string" },
+          "reason": { "type": "string" },
+          "blocking": { "type": "boolean", "description": "True when development cannot start until a human answers." }
+        }
+      }
+    },
+    "testStrategy": { "type": "string" }
+  },
+  "$defs": {
+    "stackLayer": { "type": "string", "enum": ["Blazor", "SQL", "SSRS", "PowerBI"] },
+    "changeType": { "type": "string", "enum": ["Create", "Modify", "Delete"] }
+  }
+}

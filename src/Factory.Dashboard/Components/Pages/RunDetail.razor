@@ -1,0 +1,302 @@
+@page "/runs/{RunId:guid}"
+@implements IDisposable
+@inject WorkflowQueries Queries
+@inject IWorkflowEngine Engine
+@inject IRunNotifier Notifier
+@inject ISnackbar Snackbar
+
+<PageTitle>@(_run?.ItemId ?? "Run") · Enterprise Factory</PageTitle>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" role="alert">@_error</MudAlert>
+}
+else if (_run is null)
+{
+    <MudProgressCircular Indeterminate="true" aria-label="Loading run" />
+}
+else
+{
+    <MudBreadcrumbs Items="_crumbs" />
+
+    <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="2" Class="mb-2">
+        <MudText Typo="Typo.h4" HtmlTag="h1">@_run.ItemId: @_run.ItemTitle</MudText>
+        <StageChip Stage="_run.Stage" Size="Size.Medium" />
+        @if (_run.IsExecuting)
+        {
+            <MudChip T="string" Color="Color.Info" Icon="@Icons.Material.Filled.Autorenew">Agent running</MudChip>
+        }
+    </MudStack>
+
+    <MudGrid Spacing="3" Class="mb-2">
+        <MudItem xs="6" sm="4" md="2"><Metric Label="Dev attempts" Value="@($"{_run.DevAttempts} / {WorkflowLimits.MaxDevAttempts}")" /></MudItem>
+        <MudItem xs="6" sm="4" md="2"><Metric Label="Review cycles" Value="@($"{_run.ReviewCycles} / {WorkflowLimits.MaxReviewCycles}")" /></MudItem>
+        <MudItem xs="6" sm="4" md="2"><Metric Label="Plan revisions" Value="@_run.PlanRevisions.ToString()" /></MudItem>
+        <MudItem xs="6" sm="4" md="2"><Metric Label="Tokens in / out" Value="@($"{_run.TotalInputTokens:N0} / {_run.TotalOutputTokens:N0}")" /></MudItem>
+        <MudItem xs="6" sm="4" md="2"><Metric Label="Cost (USD)" Value="@_run.TotalCostUsd.ToString("0.0000")" /></MudItem>
+        <MudItem xs="6" sm="4" md="2"><Metric Label="Source" Value="@($"{_run.Source}: {_run.SourceReference}")" /></MudItem>
+    </MudGrid>
+
+    @if (_run.LastError is not null)
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-3" role="alert">
+            <MudText Typo="Typo.subtitle2">Failed at @(_run.FailedAtStage?.ToDisplayName() ?? "unknown stage")</MudText>
+            <MudText Typo="Typo.body2">@_run.LastError</MudText>
+            @if (_run.LastErrorStackTrace is not null)
+            {
+                <MudExpansionPanels Elevation="0" Class="mt-2">
+                    <MudExpansionPanel Text="Stack trace">
+                        <pre class="json-block" tabindex="0">@_run.LastErrorStackTrace</pre>
+                    </MudExpansionPanel>
+                </MudExpansionPanels>
+            }
+        </MudAlert>
+    }
+
+    <MudPaper Class="pa-4 mb-4" Elevation="1">
+        <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Controls</MudText>
+        <MudGrid Spacing="3">
+            @if (_run.Stage.IsApprovalGate())
+            {
+                <MudItem xs="12" md="6">
+                    <MudText Typo="Typo.subtitle1" Class="mb-1">
+                        @(_run.Stage == WorkflowStage.AwaitingPlanApproval ? "Review the plan (02_plan.json)" : "Review the change (03-05 artifacts)")
+                    </MudText>
+                    <MudTextField T="string" @bind-Value="_comment" Label="Approval comment (optional)" Variant="Variant.Outlined" Class="mb-2" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.Check"
+                               Disabled="_busy" OnClick="ApproveAsync">Approve</MudButton>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <MudTextField T="string" @bind-Value="_feedback" Label="Rejection feedback for the agent" Lines="3"
+                                  Variant="Variant.Outlined" Class="mb-2" HelperText="Required. Sent to the planner or developer." />
+                    <MudButton Variant="Variant.Filled" Color="Color.Error" StartIcon="@Icons.Material.Filled.Close"
+                               Disabled="@(_busy || string.IsNullOrWhiteSpace(_feedback))" OnClick="RejectAsync">Reject with feedback</MudButton>
+                </MudItem>
+            }
+            <MudItem xs="12" md="6">
+                <MudText Typo="Typo.subtitle1" Class="mb-1">Resume from a stage</MudText>
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                    <MudSelect T="WorkflowStage" @bind-Value="_resumeStage" Label="Stage" Variant="Variant.Outlined" Dense="true" Style="min-width: 220px;">
+                        @foreach (var stage in ResumableStages)
+                        {
+                            <MudSelectItem T="WorkflowStage" Value="@stage">@stage.ToDisplayName()</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Replay"
+                               Disabled="@(_busy || _run.IsExecuting || _run.Stage == WorkflowStage.Completed)" OnClick="ResumeAsync">Resume</MudButton>
+                </MudStack>
+                <MudText Typo="Typo.caption">Reruns from the saved artifacts of earlier stages.</MudText>
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+
+    <MudTabs Elevation="1" Rounded="true" TabPanelsClass="pa-4" ApplyEffectsToContainer="true">
+        <MudTabPanel Text="Artifacts">
+            <MudExpansionPanels MultiExpansion="true" Elevation="0">
+                <MudExpansionPanel Text="01_intake.json" Expanded="@(_run.IntakeJson is not null && _run.PlanJson is null)">
+                    <JsonBlock Json="@_run.IntakeJson" Label="Intake artifact" />
+                </MudExpansionPanel>
+                <MudExpansionPanel Text="02_plan.json" Expanded="@(_run.Stage == WorkflowStage.AwaitingPlanApproval)">
+                    <JsonBlock Json="@_run.PlanJson" Label="Plan artifact" />
+                </MudExpansionPanel>
+                <MudExpansionPanel Text="03_dev_result.json">
+                    <JsonBlock Json="@_run.DevResultJson" Label="Development result artifact" />
+                </MudExpansionPanel>
+                <MudExpansionPanel Text="04_qa_report.json">
+                    <JsonBlock Json="@_run.QaReportJson" Label="QA report artifact" />
+                </MudExpansionPanel>
+                <MudExpansionPanel Text="05_review.json" Expanded="@(_run.Stage == WorkflowStage.AwaitingPrApproval)">
+                    <JsonBlock Json="@_run.ReviewJson" Label="Review artifact" />
+                </MudExpansionPanel>
+            </MudExpansionPanels>
+            @if (!string.IsNullOrWhiteSpace(_run.PendingFeedback))
+            {
+                <MudAlert Severity="Severity.Info" Class="mt-3">
+                    <MudText Typo="Typo.subtitle2">Feedback queued for the next agent</MudText>
+                    <pre class="json-block">@_run.PendingFeedback</pre>
+                </MudAlert>
+            }
+        </MudTabPanel>
+        <MudTabPanel Text="@($"Step log ({_run.Steps.Count})")">
+            <MudTable Items="_run.Steps" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="Step log"
+                      OnRowClick="@((TableRowClickEventArgs<WorkflowStepLog> e) => { if (e.Item is not null) Toggle(e.Item); })">
+                <HeaderContent>
+                    <MudTh>#</MudTh>
+                    <MudTh>Stage</MudTh>
+                    <MudTh>Outcome</MudTh>
+                    <MudTh>Agent / actor</MudTh>
+                    <MudTh>Duration</MudTh>
+                    <MudTh>Tokens</MudTh>
+                    <MudTh>Message</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="#">@context.Sequence</MudTd>
+                    <MudTd DataLabel="Stage">@context.Stage.ToDisplayName()</MudTd>
+                    <MudTd DataLabel="Outcome">
+                        <MudChip T="string" Size="Size.Small" Color="@OutcomeColor(context.Outcome)">@context.Outcome</MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="Agent / actor">@(context.AgentName ?? context.Actor)</MudTd>
+                    <MudTd DataLabel="Duration">@(context.DurationMs > 0 ? $"{context.DurationMs / 1000.0:0.0}s" : "")</MudTd>
+                    <MudTd DataLabel="Tokens">@(context.InputTokens + context.OutputTokens > 0 ? $"{context.InputTokens:N0} / {context.OutputTokens:N0}" : "")</MudTd>
+                    <MudTd DataLabel="Message">
+                        @context.Message
+                        @if (HasDetail(context))
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => Toggle(context))"
+                                       aria-expanded="@(_expanded.Contains(context.Id).ToString().ToLowerInvariant())">
+                                @(_expanded.Contains(context.Id) ? "Hide details" : "Details")
+                            </MudButton>
+                        }
+                    </MudTd>
+                </RowTemplate>
+                <ChildRowContent>
+                    @if (_expanded.Contains(context.Id))
+                    {
+                        <MudTr>
+                            <td colspan="7" class="pa-3">
+                                @if (context.ErrorMessage is not null)
+                                {
+                                    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@context.ErrorMessage</MudAlert>
+                                }
+                                @if (context.ValidationErrors is not null)
+                                {
+                                    <MudText Typo="Typo.subtitle2">Schema validation errors</MudText>
+                                    <pre class="json-block mb-2">@context.ValidationErrors</pre>
+                                }
+                                @if (context.StackTrace is not null)
+                                {
+                                    <MudText Typo="Typo.subtitle2">Stack trace</MudText>
+                                    <pre class="json-block mb-2">@context.StackTrace</pre>
+                                }
+                                @if (context.InputText is not null)
+                                {
+                                    <MudText Typo="Typo.subtitle2">Prompt sent</MudText>
+                                    <pre class="json-block mb-2">@context.InputText</pre>
+                                }
+                                @if (context.OutputJson is not null)
+                                {
+                                    <MudText Typo="Typo.subtitle2">Output</MudText>
+                                    <JsonBlock Json="@context.OutputJson" Label="Step output" />
+                                }
+                                @if (context.RawOutput is not null)
+                                {
+                                    <MudText Typo="Typo.subtitle2">Raw CLI output</MudText>
+                                    <pre class="json-block">@context.RawOutput</pre>
+                                }
+                                <MudText Typo="Typo.caption">
+                                    Started @context.StartedUtc.ToLocalTime().ToString("G") · exit code @(context.ExitCode?.ToString() ?? "n/a") · session @(context.AgentSessionId ?? "n/a")
+                                </MudText>
+                            </td>
+                        </MudTr>
+                    }
+                </ChildRowContent>
+            </MudTable>
+        </MudTabPanel>
+    </MudTabs>
+}
+
+@code {
+    [Parameter] public Guid RunId { get; set; }
+
+    private static readonly IReadOnlyList<WorkflowStage> ResumableStages =
+        Enum.GetValues<WorkflowStage>().Where(WorkflowStateMachine.IsResumableStage).ToList();
+
+    private WorkflowRun? _run;
+    private string? _error;
+    private bool _busy;
+    private string? _comment;
+    private string? _feedback;
+    private WorkflowStage _resumeStage = WorkflowStage.Intake;
+    private readonly HashSet<long> _expanded = [];
+    private List<BreadcrumbItem> _crumbs = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        Notifier.RunChanged += OnRunChanged;
+        await LoadAsync(selectResumeStage: true);
+    }
+
+    private async Task LoadAsync(bool selectResumeStage = false)
+    {
+        try
+        {
+            _run = await Queries.GetRunAsync(RunId);
+            if (_run is null)
+            {
+                _error = $"Run {RunId} was not found.";
+                return;
+            }
+
+            _error = null;
+            _crumbs =
+            [
+                new BreadcrumbItem("Pipeline", href: "pipeline"),
+                new BreadcrumbItem(_run.ItemId, href: null, disabled: true),
+            ];
+            if (selectResumeStage)
+            {
+                _resumeStage = _run.FailedAtStage ?? (WorkflowStateMachine.IsResumableStage(_run.Stage) ? _run.Stage : WorkflowStage.Intake);
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load the run: {ex.Message}";
+        }
+    }
+
+    private Task ApproveAsync() => ActAsync(() => Engine.ApproveAsync(RunId, Environment.UserName, _comment), "Approved.");
+
+    private Task RejectAsync() => ActAsync(() => Engine.RejectAsync(RunId, Environment.UserName, _feedback!), "Rejected and sent back with your feedback.");
+
+    private Task ResumeAsync() => ActAsync(() => Engine.ResumeFromStepAsync(RunId, _resumeStage, Environment.UserName),
+        $"Resuming at {_resumeStage.ToDisplayName()}.");
+
+    private async Task ActAsync(Func<Task> action, string success)
+    {
+        _busy = true;
+        try
+        {
+            await action();
+            Snackbar.Add(success, Severity.Success);
+            _comment = _feedback = null;
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            await LoadAsync(selectResumeStage: true);
+        }
+    }
+
+    private void Toggle(WorkflowStepLog step)
+    {
+        if (!_expanded.Remove(step.Id))
+        {
+            _expanded.Add(step.Id);
+        }
+    }
+
+    private static bool HasDetail(WorkflowStepLog s) =>
+        s.InputText is not null || s.OutputJson is not null || s.ErrorMessage is not null || s.StackTrace is not null || s.RawOutput is not null;
+
+    private static Color OutcomeColor(StepOutcome outcome) => outcome switch
+    {
+        StepOutcome.Succeeded or StepOutcome.Approved => Color.Success,
+        StepOutcome.Failed or StepOutcome.Rejected => Color.Error,
+        StepOutcome.Resumed or StepOutcome.Recovered => Color.Info,
+        _ => Color.Default,
+    };
+
+    private void OnRunChanged(object? sender, Guid runId)
+    {
+        if (runId == RunId)
+        {
+            _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+        }
+    }
+
+    public void Dispose() => Notifier.RunChanged -= OnRunChanged;
+}

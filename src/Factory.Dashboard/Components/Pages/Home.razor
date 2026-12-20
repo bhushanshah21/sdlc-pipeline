@@ -1,0 +1,245 @@
+@page "/"
+@implements IDisposable
+@inject MarkdownIntakeProvider Backlog
+@inject IBacklogChangeSource BacklogChanges
+@inject IWorkflowEngine Engine
+@inject WorkflowQueries Queries
+@inject IRunNotifier Notifier
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>Backlog &amp; Intake · Enterprise Factory</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" GutterBottom="true">Backlog &amp; Intake</MudText>
+<MudText Typo="Typo.body1" Class="mb-4">
+    Pending items from <code>backlog/</code>. Starting a run sends the item to the Intake Agent, then the Planner, which pauses for your approval.
+</MudText>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4" role="alert">@_error</MudAlert>
+}
+
+<MudGrid Spacing="3">
+    <MudItem xs="12" lg="8">
+        <MudPaper Class="pa-4" Elevation="1">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mb-2">
+                <MudText Typo="Typo.h6" HtmlTag="h2">Pending items (@_pending.Count)</MudText>
+                <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync">Rescan</MudButton>
+            </MudStack>
+
+            <MudTable Items="_pending" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Loading="_loading"
+                      aria-label="Pending backlog items">
+                <HeaderContent>
+                    <MudTh>Id</MudTh>
+                    <MudTh>Title</MudTh>
+                    <MudTh>Type</MudTh>
+                    <MudTh>Priority</MudTh>
+                    <MudTh><span class="sr-only">Actions</span></MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="Id"><strong>@context.Id</strong></MudTd>
+                    <MudTd DataLabel="Title">@context.Title</MudTd>
+                    <MudTd DataLabel="Type">@context.Type</MudTd>
+                    <MudTd DataLabel="Priority">
+                        <MudChip T="string" Size="Size.Small" Color="@PriorityColor(context.Priority)">@context.Priority</MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="Actions">
+                        @if (_active.TryGetValue(context.Id, out var runId))
+                        {
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="@($"runs/{runId}")">View run</MudButton>
+                        }
+                        else
+                        {
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.PlayArrow" Disabled="_starting.Contains(context.Id)"
+                                       aria-label="@($"Start run for {context.Id}")"
+                                       OnClick="@(() => StartAsync(context.Id))">Start Run</MudButton>
+                        }
+                    </MudTd>
+                </RowTemplate>
+                <NoRecordsContent>
+                    <MudText>No pending items. Create one with the form, or add a Markdown file to backlog/.</MudText>
+                </NoRecordsContent>
+            </MudTable>
+
+            @if (_invalid.Count > 0)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mt-4">
+                    <MudText Typo="Typo.subtitle2">Files skipped because their frontmatter could not be read:</MudText>
+                    <ul>
+                        @foreach (var bad in _invalid)
+                        {
+                            <li><code>@bad.SourceReference</code>: @bad.Error</li>
+                        }
+                    </ul>
+                </MudAlert>
+            }
+
+            @if (_otherItems.Count > 0)
+            {
+                <MudExpansionPanels Class="mt-4" Elevation="0">
+                    <MudExpansionPanel Text="@($"In progress or completed ({_otherItems.Count})")">
+                        <MudSimpleTable Dense="true">
+                            <thead><tr><th>Id</th><th>Title</th><th>Status</th></tr></thead>
+                            <tbody>
+                                @foreach (var item in _otherItems)
+                                {
+                                    <tr><td>@item.Id</td><td>@item.Title</td><td>@item.Status</td></tr>
+                                }
+                            </tbody>
+                        </MudSimpleTable>
+                    </MudExpansionPanel>
+                </MudExpansionPanels>
+            }
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" lg="4">
+        <MudPaper Class="pa-4" Elevation="1">
+            <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Quick create</MudText>
+            <MudText Typo="Typo.body2" Class="mb-3">Writes a new Markdown file with YAML frontmatter into backlog/.</MudText>
+            <MudForm @ref="_form" @bind-IsValid="_formValid">
+                <MudSelect T="string" @bind-Value="_newType" Label="Type" Required="true" Variant="Variant.Outlined" Class="mb-3">
+                    @foreach (var type in Types)
+                    {
+                        <MudSelectItem T="string" Value="@type">@type</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudSelect T="string" @bind-Value="_newPriority" Label="Priority" Required="true" Variant="Variant.Outlined" Class="mb-3">
+                    @foreach (var priority in Priorities)
+                    {
+                        <MudSelectItem T="string" Value="@priority">@priority</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudTextField T="string" @bind-Value="_newTitle" Label="Title" Required="true" RequiredError="A title is required."
+                              Variant="Variant.Outlined" MaxLength="200" Class="mb-3" />
+                <MudTextField T="string" @bind-Value="_newDescription" Label="Description (Markdown)" Lines="6"
+                              Variant="Variant.Outlined" Class="mb-3" />
+                <MudTextField T="string" @bind-Value="_newId" Label="Id (optional)" HelperText="Leave empty to number automatically, e.g. FEAT-002."
+                              Variant="Variant.Outlined" Class="mb-3" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="!_formValid || _creating"
+                           StartIcon="@Icons.Material.Filled.NoteAdd" OnClick="CreateAsync">Create item</MudButton>
+            </MudForm>
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+@code {
+    private static readonly string[] Types = ["feature", "bug", "chore", "spike"];
+    private static readonly string[] Priorities = ["critical", "high", "medium", "low"];
+
+    private List<BacklogItem> _pending = [];
+    private List<BacklogItem> _otherItems = [];
+    private List<BacklogParseResult> _invalid = [];
+    private IReadOnlyDictionary<string, Guid> _active = new Dictionary<string, Guid>();
+    private readonly HashSet<string> _starting = new(StringComparer.OrdinalIgnoreCase);
+    private bool _loading = true;
+    private string? _error;
+
+    private MudForm? _form;
+    private bool _formValid;
+    private bool _creating;
+    private string _newType = "feature";
+    private string _newPriority = "medium";
+    private string? _newTitle;
+    private string? _newDescription;
+    private string? _newId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        BacklogChanges.BacklogChanged += OnBacklogChanged;
+        Notifier.RunChanged += OnRunChanged;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var scan = await Backlog.ScanAsync();
+            var items = scan.Where(r => r.Success).Select(r => r.Item!).ToList();
+            _pending = items.Where(i => i.Status == BacklogStatus.Pending).OrderBy(i => Array.IndexOf(Priorities, i.Priority)).ThenBy(i => i.Id).ToList();
+            _otherItems = items.Where(i => i.Status != BacklogStatus.Pending).OrderBy(i => i.Id).ToList();
+            _invalid = scan.Where(r => !r.Success).ToList();
+            _error = null;
+            _active = await Queries.GetActiveRunsByItemAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load the backlog or run state: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task StartAsync(string itemId)
+    {
+        _starting.Add(itemId);
+        try
+        {
+            var runId = await Engine.StartRunAsync(itemId, Environment.UserName);
+            Snackbar.Add($"Run started for {itemId}.", Severity.Success);
+            Nav.NavigateTo($"runs/{runId}");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Could not start {itemId}: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _starting.Remove(itemId);
+        }
+    }
+
+    private async Task CreateAsync()
+    {
+        if (_form is not null)
+        {
+            await _form.ValidateAsync();
+        }
+
+        if (!_formValid || string.IsNullOrWhiteSpace(_newTitle))
+        {
+            return;
+        }
+
+        _creating = true;
+        try
+        {
+            var id = await Backlog.CreateItemAsync(new NewBacklogItem(_newType, _newPriority, _newTitle, _newDescription ?? "", _newId));
+            Snackbar.Add($"Created backlog/{id}.md", Severity.Success);
+            _newTitle = _newDescription = _newId = null;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _creating = false;
+        }
+    }
+
+    private static Color PriorityColor(string priority) => priority switch
+    {
+        "critical" => Color.Error,
+        "high" => Color.Warning,
+        "medium" => Color.Info,
+        _ => Color.Default,
+    };
+
+    private void OnBacklogChanged(object? sender, EventArgs e) => _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+
+    private void OnRunChanged(object? sender, Guid runId) => _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+
+    public void Dispose()
+    {
+        BacklogChanges.BacklogChanged -= OnBacklogChanged;
+        Notifier.RunChanged -= OnRunChanged;
+    }
+}

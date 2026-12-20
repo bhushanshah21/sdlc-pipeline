@@ -1,0 +1,9 @@
+<Project>
+  <!-- Stops MSBuild from inheriting the factory's root Directory.Build.props:
+       workspace/ is the *target* codebase the agents change, and must build on its own. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>

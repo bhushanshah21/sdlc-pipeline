@@ -1,0 +1,64 @@
+using Factory.Contracts.Validation;
+using Factory.Orchestrator.Agents;
+using Factory.Orchestrator.Configuration;
+using Factory.Orchestrator.Intake;
+using Factory.Orchestrator.Persistence;
+using Factory.Orchestrator.Workflow;
+using Microsoft.EntityFrameworkCore;
+
+namespace Factory.Tests.Infrastructure;
+
+/// <summary>A real WorkflowEngine over SQLite, a temp backlog and a fake agent runner.</summary>
+public sealed class EngineHarness : IDisposable
+{
+    private readonly TempDirectory _root = new();
+
+    public EngineHarness()
+    {
+        File.Copy(RepoPaths.SampleBacklog("FEAT-001.md"), _root.Combine("backlog", "FEAT-001.md").EnsureDirectory());
+        File.Copy(RepoPaths.SampleBacklog("BUG-001.md"), _root.Combine("backlog", "BUG-001.md"));
+
+        Paths = new FactoryPaths(_root.Path);
+        Intake = new MarkdownIntakeProvider(Paths.BacklogDirectory);
+        Db = new SqliteDbContextFactory();
+        Engine = new WorkflowEngine(Db, Intake, Agents, new JsonSchemaArtifactValidator(), new FileArtifactStore(Paths), Queue,
+            new RunNotifier(), Paths);
+    }
+
+    public FactoryPaths Paths { get; }
+    public MarkdownIntakeProvider Intake { get; }
+    public SqliteDbContextFactory Db { get; }
+    public FakeAgentRunner Agents { get; } = new();
+    public RecordingRunQueue Queue { get; } = new();
+    public WorkflowEngine Engine { get; }
+
+    public async Task<WorkflowRun> GetRunAsync(Guid id)
+    {
+        await using var db = Db.CreateDbContext();
+        return await db.Runs.AsNoTracking().Include(r => r.Steps.OrderBy(s => s.Sequence)).SingleAsync(r => r.Id == id);
+    }
+
+    /// <summary>Starts FEAT-001 and executes until the first gate (plan approval).</summary>
+    public async Task<Guid> StartAndRunToPlanApprovalAsync(string itemId = "FEAT-001")
+    {
+        var id = await Engine.StartRunAsync(itemId, "tester");
+        await Engine.ExecuteAsync(id);
+        return id;
+    }
+
+    public void Dispose()
+    {
+        Intake.Dispose();
+        Db.Dispose();
+        _root.Dispose();
+    }
+}
+
+internal static class PathExtensions
+{
+    public static string EnsureDirectory(this string filePath)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
+        return filePath;
+    }
+}

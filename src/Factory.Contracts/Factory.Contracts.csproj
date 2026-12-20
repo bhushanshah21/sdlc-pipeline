@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Factory.Contracts</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="JsonSchema.Net" Version="9.7.3" />
+  </ItemGroup>
+
+  <!-- The JSON Schemas live once, in .sdlc/schemas/, and are embedded here so the
+       orchestrator validates against exactly the files the agents are told to follow. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\.sdlc\schemas\*.schema.json"
+                      LogicalName="Factory.Contracts.Schemas.%(Filename)%(Extension)"
+                      Link="Schemas\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

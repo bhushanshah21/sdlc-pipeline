@@ -1,0 +1,15 @@
+<MudChip T="string" Size="@Size" Color="@ColorFor(Stage)" Variant="Variant.Filled"
+         aria-label="@($"Stage: {Stage.ToDisplayName()}")">@Stage.ToDisplayName()</MudChip>
+
+@code {
+    [Parameter, EditorRequired] public WorkflowStage Stage { get; set; }
+    [Parameter] public Size Size { get; set; } = Size.Small;
+
+    public static Color ColorFor(WorkflowStage stage) => stage switch
+    {
+        WorkflowStage.Completed => Color.Success,
+        WorkflowStage.Failed => Color.Error,
+        WorkflowStage.AwaitingPlanApproval or WorkflowStage.AwaitingPrApproval => Color.Warning,
+        _ => Color.Primary,
+    };
+}

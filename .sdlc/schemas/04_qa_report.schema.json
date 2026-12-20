@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enterprise-factory:schemas:04_qa_report",
+  "title": "QaReportArtifact",
+  "description": "04_qa_report.json - the QA Agent's verdict. A Fail sends the run back to Developing (max 3 dev attempts).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "runId", "attempt", "verdict", "testsRun", "testsPassed",
+    "testsFailed", "failures", "reworkInstructions"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0" },
+    "runId": { "type": "string", "format": "uuid" },
+    "attempt": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "verdict": { "type": "string", "enum": ["Pass", "Fail"] },
+    "testsRun": { "type": "integer", "minimum": 0 },
+    "testsPassed": { "type": "integer", "minimum": 0 },
+    "testsFailed": { "type": "integer", "minimum": 0 },
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["test", "message", "severity"],
+        "properties": {
+          "test": { "type": "string" },
+          "message": { "type": "string" },
+          "severity": { "$ref": "#/$defs/severity" }
+        }
+      }
+    },
+    "reworkInstructions": { "type": "string", "description": "Required guidance for the developer when verdict is Fail." }
+  },
+  "$defs": {
+    "severity": { "type": "string", "enum": ["Info", "Low", "Medium", "High", "Critical"] }
+  }
+}
