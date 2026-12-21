@@ -1,4 +1,5 @@
 using Factory.Dashboard.Components;
+using Factory.Dashboard.Endpoints;
 using Factory.Orchestrator.Hosting;
 using MudBlazor.Services;
 
@@ -26,6 +27,9 @@ app.UseHttpsRedirection();
 app.UseAntiforgery();
 
 app.MapStaticAssets();
+
+// QA screenshots for the Run Detail page's Desktop / Tablet / Mobile tabs (PNG only, inside the run folder).
+app.MapRunScreenshots();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

@@ -52,6 +52,16 @@ public static class WorkflowStateMachine
         _ => WorkflowStage.QaTesting,
     };
 
+    /// <summary>
+    /// Inner dev retry loop: a failed attempt (build/test failure, schema violation, failed verification)
+    /// retries until <see cref="WorkflowLimits.MaxDevAttempts"/> attempts, then fails the run.
+    /// </summary>
+    /// <param name="devAttempts">Developer attempts so far, including the one that just finished.</param>
+    public static WorkflowStage AfterDevelopmentAttempt(bool succeeded, int devAttempts) =>
+        succeeded ? WorkflowStage.QaTesting
+        : devAttempts < WorkflowLimits.MaxDevAttempts ? WorkflowStage.Developing
+        : WorkflowStage.Failed;
+
     /// <param name="devAttempts">Developer attempts so far in this review cycle.</param>
     public static WorkflowStage AfterQa(QaVerdict verdict, int devAttempts) => verdict switch
     {
@@ -63,6 +73,12 @@ public static class WorkflowStateMachine
     /// <param name="reviewCycles">Rework cycles already used before this review.</param>
     public static WorkflowStage AfterReview(ReviewVerdict verdict, int reviewCycles) =>
         SendBackOrFinish(verdict == ReviewVerdict.Approved, WorkflowStage.AwaitingPrApproval, reviewCycles);
+
+    /// <summary>Review rework loop: any Critical finding sends work back, at most <see cref="WorkflowLimits.MaxReviewCycles"/> times.</summary>
+    /// <param name="criticalFindings">Critical findings in 05_combined_review.json.</param>
+    /// <param name="reviewCycles">Rework cycles already used before this review.</param>
+    public static WorkflowStage AfterReview(int criticalFindings, int reviewCycles) =>
+        SendBackOrFinish(criticalFindings == 0, WorkflowStage.AwaitingPrApproval, reviewCycles);
 
     /// <param name="reviewCycles">Rework cycles already used before this decision.</param>
     public static WorkflowStage OnPrDecision(bool approved, int reviewCycles) =>
@@ -81,8 +97,8 @@ public static class WorkflowStateMachine
         WorkflowStage.AwaitingPlanApproval => [ArtifactKind.Intake, ArtifactKind.Plan],
         WorkflowStage.Developing => [ArtifactKind.Intake, ArtifactKind.Plan],
         WorkflowStage.QaTesting => [ArtifactKind.Intake, ArtifactKind.Plan, ArtifactKind.DevResult],
-        WorkflowStage.ParallelReview => [ArtifactKind.Intake, ArtifactKind.Plan, ArtifactKind.DevResult],
-        WorkflowStage.AwaitingPrApproval => [ArtifactKind.Intake, ArtifactKind.Plan, ArtifactKind.DevResult, ArtifactKind.Review],
+        WorkflowStage.ParallelReview => [ArtifactKind.Intake, ArtifactKind.Plan, ArtifactKind.DevResult, ArtifactKind.QaReport],
+        WorkflowStage.AwaitingPrApproval => [ArtifactKind.Intake, ArtifactKind.Plan, ArtifactKind.DevResult, ArtifactKind.QaReport, ArtifactKind.Review],
         _ => throw new InvalidWorkflowTransitionException($"A run cannot be resumed at {stage}."),
     };
 

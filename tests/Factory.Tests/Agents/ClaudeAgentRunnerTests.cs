@@ -69,6 +69,25 @@ public sealed class ClaudeAgentRunnerTests : IDisposable
     }
 
     [Fact]
+    public void BuildArguments_AppliesPerAgentPermissionModeAllowedToolsAndTurns()
+    {
+        _options.Claude.PermissionMode = "default";
+        _options.Claude.MaxTurns = 12;
+        _options.Claude.Agents["developer"] = new AgentCliOptions
+        {
+            PermissionMode = "acceptEdits",
+            AllowedTools = ["Bash(dotnet:*)", "Bash(git:*)"],
+            MaxTurns = 80,
+        };
+
+        var dev = ClaudeAgentRunner.BuildArguments("developer", "{}", _paths, _options.Claude);
+        var planner = ClaudeAgentRunner.BuildArguments("planner", "{}", _paths, _options.Claude);
+
+        Assert.Equal(["--permission-mode", "acceptEdits", "--allowedTools", "Bash(dotnet:*)", "Bash(git:*)", "--max-turns", "80"], dev.Skip(9));
+        Assert.Equal(["--permission-mode", "default", "--max-turns", "12"], planner.Skip(9));
+    }
+
+    [Fact]
     public async Task RunAsync_RunsInWorkspace_SendsPromptOnStdin_AndReturnsValidatedStructuredOutput()
     {
         _process.Responses.Enqueue(new ProcessResult(0, Envelope(structured: IntakeJson()), "", TimeSpan.FromSeconds(4), false));

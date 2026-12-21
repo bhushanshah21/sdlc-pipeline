@@ -2,14 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:enterprise-factory:schemas:05_review",
   "title": "ReviewReportArtifact",
-  "description": "05_review.json - combined output of the parallel Codebase, Security and UiUx reviewers.",
+  "description": "05_review.json - one reviewer's report (Codebase, Security or UiUx). The orchestrator merges the three into 05_combined_review.json. Any Critical finding sends the run back to Developing (max 2 review cycles).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "runId", "cycle", "overallVerdict", "categories"],
+  "required": ["schemaVersion", "runId", "cycle", "commitSha", "overallVerdict", "categories"],
   "properties": {
     "schemaVersion": { "type": "string", "const": "1.0" },
     "runId": { "type": "string", "format": "uuid" },
     "cycle": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "commitSha": { "type": "string", "pattern": "^([0-9a-f]{7,40})?$" },
     "overallVerdict": { "$ref": "#/$defs/verdict" },
     "categories": {
       "type": "array",
@@ -26,15 +27,17 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["id", "severity", "title", "description", "recommendation"],
+              "required": ["id", "severity", "title", "description", "file", "line", "recommendation"],
               "properties": {
                 "id": { "type": "string" },
-                "severity": { "type": "string", "enum": ["Info", "Low", "Medium", "High", "Critical"] },
+                "severity": { "type": "string", "enum": ["Critical", "Warning", "Suggestion"] },
                 "title": { "type": "string" },
                 "description": { "type": "string" },
-                "file": { "type": "string" },
-                "line": { "type": "integer", "minimum": 1 },
-                "recommendation": { "type": "string" }
+                "file": { "type": "string", "description": "Path relative to workspace/, or the screenshot path for visual findings." },
+                "line": { "type": ["integer", "null"], "minimum": 1, "description": "1-based line, or null when not tied to one line." },
+                "recommendation": { "type": "string", "minLength": 1, "description": "Concrete fix instructions." },
+                "ruleId": { "type": "string", "description": "e.g. OWASP-A03, WCAG-1.4.3, EFCORE-N+1, SOLID-SRP." },
+                "device": { "type": "string", "enum": ["Desktop", "Tablet", "Mobile"] }
               }
             }
           }

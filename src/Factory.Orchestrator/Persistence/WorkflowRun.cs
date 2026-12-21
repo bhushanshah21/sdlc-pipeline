@@ -49,6 +49,9 @@ public sealed class WorkflowRun
     public string? QaReportJson { get; set; }
     public string? ReviewJson { get; set; }
 
+    /// <summary>Latest rework_instructions.json, including the cumulative history of every rework.</summary>
+    public string? ReworkJson { get; set; }
+
     public long TotalInputTokens { get; set; }
     public long TotalOutputTokens { get; set; }
     public decimal TotalCostUsd { get; set; }

@@ -32,6 +32,35 @@ public sealed class FactoryOptions
     public bool ApplyMigrationsOnStartup { get; set; }
 
     public ClaudeOptions Claude { get; set; } = new();
+
+    /// <summary>Orchestrator-side build/test check after the developer reports success.</summary>
+    public VerificationOptions Verification { get; set; } = new();
+
+    /// <summary>Settings handed to the QA agent for the Playwright multi-device audit.</summary>
+    public QaAuditOptions QaAudit { get; set; } = new();
+}
+
+public sealed class VerificationOptions
+{
+    /// <summary>Re-run the commands below in workspace/ before QA (ignored in Simulated mode).</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Each entry is one command line; arguments are split on spaces (no shell).</summary>
+    public List<string> Commands { get; set; } = ["dotnet build --nologo", "dotnet test --nologo --no-build"];
+
+    public int TimeoutSeconds { get; set; } = 900;
+}
+
+public sealed class QaAuditOptions
+{
+    /// <summary>Project (relative to workspace/) the QA agent starts before the audit.</summary>
+    public string AppProject { get; set; } = "SampleApp/SampleApp.csproj";
+
+    /// <summary>Loopback URL the app is started on for the audit.</summary>
+    public string AppUrl { get; set; } = "http://127.0.0.1:5243";
+
+    /// <summary>Routes audited on every device in addition to the pages the plan touches.</summary>
+    public List<string> DefaultRoutes { get; set; } = ["/"];
 }
 
 public enum AgentRunnerMode
@@ -69,4 +98,33 @@ public sealed class ClaudeOptions
 
     /// <summary>Artificial delay per simulated agent call, so the Kanban board visibly moves.</summary>
     public int SimulatedDelayMilliseconds { get; set; } = 1500;
+
+    /// <summary>What the simulated agents do. ReworkLoops shows a failed build and a Critical review finding.</summary>
+    public SimulatedScenario SimulatedScenario { get; set; } = SimulatedScenario.ReworkLoops;
+
+    /// <summary>Per-agent CLI overrides keyed by agent name (developer, qa, reviewer-security...).</summary>
+    public Dictionary<string, AgentCliOptions> Agents { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public enum SimulatedScenario
+{
+    /// <summary>Every stage passes first time.</summary>
+    HappyPath,
+
+    /// <summary>Dev attempt 1 fails to build, then review cycle 1 raises one Critical security finding.</summary>
+    ReworkLoops,
+}
+
+/// <summary>Overrides for one agent. Empty values fall back to the shared Claude settings.</summary>
+public sealed class AgentCliOptions
+{
+    /// <summary>--permission-mode for this agent, e.g. "acceptEdits" for the developer.</summary>
+    public string? PermissionMode { get; set; }
+
+    /// <summary>--allowedTools entries, e.g. "Bash(dotnet build:*)".</summary>
+    public List<string> AllowedTools { get; set; } = [];
+
+    public int? MaxTurns { get; set; }
+
+    public int? TimeoutSeconds { get; set; }
 }

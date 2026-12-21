@@ -1,0 +1,71 @@
+@* Codebase, OWASP Security and UI/UX & ADA findings from 05_combined_review.json. *@
+@if (Review is null)
+{
+    <MudText Typo="Typo.body2"><em>No review yet. Findings appear after the parallel review.</em></MudText>
+}
+else
+{
+    var tally = ReviewAggregator.Tally(Review);
+    <MudStack Row="true" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
+        <MudText Typo="Typo.subtitle1">Cycle @Review.Cycle · commit <code>@ShortSha(Review.CommitSha)</code></MudText>
+        <MudChip T="string" Size="Size.Small" Color="@(tally.Critical > 0 ? Color.Error : Color.Success)">
+            @tally.Critical Critical
+        </MudChip>
+        <MudChip T="string" Size="Size.Small" Color="Color.Warning">@tally.Warning Warning</MudChip>
+        <MudChip T="string" Size="Size.Small" Color="Color.Info">@tally.Suggestion Suggestion</MudChip>
+    </MudStack>
+
+    @foreach (var category in Review.Categories)
+    {
+        <section aria-labelledby="@($"review-{category.Category}")" class="mb-4">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
+                <MudText Typo="Typo.h6" HtmlTag="h3" id="@($"review-{category.Category}")">@ReviewAggregator.DisplayName(category.Category)</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                         Color="@(category.Verdict == ReviewVerdict.Approved ? Color.Success : Color.Error)">
+                    @(category.Verdict == ReviewVerdict.Approved ? "Approved" : "Changes requested")
+                </MudChip>
+            </MudStack>
+            @if (category.Findings.Count == 0)
+            {
+                <MudText Typo="Typo.body2">No findings.</MudText>
+            }
+            else
+            {
+                <MudTable Items="category.Findings" Dense="true" Breakpoint="Breakpoint.Sm" Elevation="0"
+                          aria-label="@($"{ReviewAggregator.DisplayName(category.Category)} findings")">
+                    <HeaderContent>
+                        <MudTh>Severity</MudTh>
+                        <MudTh>Finding</MudTh>
+                        <MudTh>Location</MudTh>
+                        <MudTh>Fix</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="Severity"><SeverityBadge Severity="context.Severity" /></MudTd>
+                        <MudTd DataLabel="Finding">
+                            <strong>@context.Title</strong>
+                            @if (!string.IsNullOrEmpty(context.RuleId))
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@context.RuleId</MudChip>
+                            }
+                            @if (context.Device is not null)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Devices">@context.Device</MudChip>
+                            }
+                            <div class="finding-text">@context.Description</div>
+                        </MudTd>
+                        <MudTd DataLabel="Location"><code class="finding-location">@Location(context)</code></MudTd>
+                        <MudTd DataLabel="Fix"><span class="finding-text">@context.Recommendation</span></MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </section>
+    }
+}
+
+@code {
+    [Parameter] public ReviewReportArtifact? Review { get; set; }
+
+    private static string Location(ReviewFinding f) => f.Line is null ? f.File : $"{f.File}:{f.Line}";
+
+    private static string ShortSha(string sha) => string.IsNullOrEmpty(sha) ? "n/a" : sha[..Math.Min(8, sha.Length)];
+}

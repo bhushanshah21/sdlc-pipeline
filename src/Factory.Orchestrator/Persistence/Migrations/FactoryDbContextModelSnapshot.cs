@@ -102,6 +102,9 @@ namespace Factory.Orchestrator.Persistence.Migrations
                     b.Property<string>("ReviewJson")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("ReworkJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Source")
                         .IsRequired()
                         .HasMaxLength(32)

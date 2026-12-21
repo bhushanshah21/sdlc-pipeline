@@ -11,8 +11,9 @@ backlog/*.md ──► Intake ──► Planning ──► Awaiting Plan Approva
                                             └────────┘                  └──── changes requested / PR rejected ┘
 ```
 
-Rework limits: **3 dev attempts** per review cycle (QA failures), **2 review cycles** (review or PR rejection).
-Any failed or interrupted run can be resumed from a stage with `ResumeFromStepAsync(runId, stage)`.
+Rework limits: **3 dev attempts** per review cycle (failed build or tests, schema violation, failed orchestrator
+verification, or QA failure, each retried with the error trace), **2 review cycles** (any Critical review finding,
+or PR rejection). Any failed or interrupted run can be resumed from a stage with `ResumeFromStepAsync(runId, stage)`.
 
 ## Repository layout
 
@@ -22,12 +23,13 @@ EnterpriseFactory.sln
 │   ├── Factory.Contracts/      Artifact records (01–05), WorkflowStage, IIntakeProvider, JSON Schema validator
 │   ├── Factory.Orchestrator/   MarkdownIntakeProvider, EF Core state store + migration, ClaudeAgentRunner, WorkflowEngine, worker
 │   └── Factory.Dashboard/      Blazor Web App (Interactive Server, MudBlazor): backlog, Kanban board, run detail
-├── tests/Factory.Tests/        xUnit: YAML parsing, schema validation, state machine, checkpoint/resume, CLI runner, page smoke tests
+├── tests/Factory.Tests/        xUnit: YAML parsing, schemas, state machine, rework caps, review aggregator, CLI runner, pages
+├── tools/playwright-audit/     audit.mjs: Desktop/Tablet/Mobile screenshots, overflow and WCAG 2.1 AA (axe-core) checks
 ├── backlog/                    Pilot intake source: FEAT-001.md, BUG-001.md
 ├── workspace/                  Target app the agents change: SampleApp (Blazor + EF Core), Database/*.sql, Reports/SSRS/MonthlySales.rdl
 ├── .sdlc/schemas/              JSON Schemas for every hand-off (embedded into Factory.Contracts at build time)
 ├── .sdlc/runs/<runId>/         Validated artifacts per run (git-ignored)
-├── .claude/agents/             intake.md, planner.md
+├── .claude/agents/             intake, planner, developer, qa, reviewer-codebase, reviewer-security, reviewer-uiux
 ├── .claude/rules/              blazor.md, sql-efcore.md, bi-reporting.md (scoped by file path)
 ├── CLAUDE.md                   Global .NET / EF Core / safety rules
 └── docker-compose.yml          Local SQL Server 2022
@@ -39,6 +41,8 @@ EnterpriseFactory.sln
 - Docker Desktop (or any Docker engine) for the local SQL Server
 - [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) signed in, for real agent runs (`claude --version`).
   Not needed for building, testing, or the simulated mode.
+- Node.js 20+ and a Playwright Chromium for the QA multi-device audit (real runs only):
+  `npm ci --prefix tools/playwright-audit && npx --prefix tools/playwright-audit playwright install chromium`.
 
 ## 1. Boot SQL Server
 
@@ -115,14 +119,59 @@ dotnet run --project src/Factory.Dashboard -- --Factory:Claude:Mode=Simulated
 3. The **planner** agent reads `01_intake.json`, inspects `workspace/`, and writes `02_plan.json`
    (impacted components, tables, reports, tasks, risks and clarifying questions).
 4. The run stops at **Awaiting Plan Approval**. On the run page, read `02_plan.json`, then either
-   **Approve**, or **Reject with feedback** (the feedback is sent to the planner and a new plan is produced).
+   **Approve plan**, or **Reject with feedback** (the feedback is sent to the planner and a new plan is produced).
 5. Watch progress on the **Pipeline Board**; open **Step log** on the run page for prompts, outputs, timings,
    tokens and errors.
+6. After **Approve plan**, the run moves to **Developing** and continues on its own until the PR gate (below).
 
-The pilot ships only the `intake` and `planner` agents. In CLI mode, approving a plan moves the run to
-Developing, where it fails with *"Agent 'developer' is not defined"*. Add `.claude/agents/developer.md`
-(then `qa.md`, `reviewer-codebase.md`, `reviewer-security.md`, `reviewer-uiux.md`) and press **Resume** at
-Developing; the run continues from its saved plan. Simulated mode runs every stage.
+## 6. Execution, QA, parallel review and rework (Step 2)
+
+```
+Developing ──(build/tests fail, bad JSON, verification fails)──► Developing   attempt 2, then 3, then Failed
+    │ pass
+    ▼
+QA Testing ──(tests fail, destructive DDL, app won't start)───► Developing   same 3-attempt budget
+    │ pass
+    ▼
+Parallel Review: reviewer-codebase ┐
+                 reviewer-security ├─ Task.WhenAll, same commit SHA + same QA screenshots
+                 reviewer-uiux     ┘
+    │ merged into 05_combined_review.json
+    ├─ any Critical and fewer than 2 rework cycles ──► Developing (rework_instructions.json, cycle + 1, attempts reset)
+    ├─ any Critical after 2 rework cycles ───────────► Failed (a person decides)
+    ▼ no Critical (Warnings / Suggestions never block)
+Awaiting PR Approval ──Approve & Complete PR──► Completed (backlog item marked completed)
+```
+
+- **developer** works on `feat/<ticket-id>` inside `workspace/`, implements the approved plan (C#, Blazor with
+  MudBlazor breakpoints and ARIA, idempotent EF Core / T-SQL, SSRS `.rdl`, Power BI `.pbip`), runs `dotnet build`
+  and `dotnet test`, commits and reports the commit SHA in `03_dev_result.json`. After a failure it gets
+  `rework_instructions.json`: the current items to fix plus the cumulative history of every earlier attempt.
+- The orchestrator then re-runs `Factory:Verification:Commands` (default `dotnet build`, `dotnet test --no-build`)
+  in `workspace/` itself; a failure counts as a failed attempt.
+- **qa** runs the tests, scans SQL scripts and migrations for `DROP` / `TRUNCATE` / unfiltered `DELETE`, starts
+  the app and runs `tools/playwright-audit/audit.mjs` (Desktop 1440×900, Tablet 768×1024, Mobile 390×844).
+  Screenshots and `ui-audit-report.json` land in `.sdlc/runs/<runId>/qa/cycle-<n>-attempt-<n>/`.
+- **reviewer-codebase** (.NET idioms, EF Core N+1, SOLID, CLAUDE.md rules), **reviewer-security** (OWASP A01,
+  A02, A03, A05, A09) and **reviewer-uiux** (screenshots, responsiveness, touch targets, WCAG 2.1 AA) run in
+  parallel. Each finding has a severity (`Critical`, `Warning`, `Suggestion`), file, line and fix instructions.
+- The **Run Detail** page shows live counters (Dev attempt X/3, Review cycle Y/2), findings with severity badges
+  grouped as Codebase, OWASP Security and UI/UX & ADA, Desktop / Tablet / Mobile screenshot tabs (served only from
+  the run's own folder by `/run-files/{runId}/...`, PNG only), the rework history, **Approve & Complete PR** at the
+  PR gate and **Resume from &lt;stage&gt;** buttons when a run has failed.
+
+**Simulated mode** (`--Factory:Claude:Mode=Simulated`) clicks through both loops by default
+(`Factory:Claude:SimulatedScenario=ReworkLoops`): the first dev attempt fails to build, attempt 2 passes, QA writes
+wireframe screenshots for all three devices, review cycle 1 raises one Critical OWASP finding, and cycle 2 reaches
+the PR gate. Set `SimulatedScenario=HappyPath` for a straight run.
+
+In CLI mode, `Factory:Claude:Agents:<agent>` sets per-agent `PermissionMode`, `AllowedTools`, `MaxTurns` and
+`TimeoutSeconds` (see `appsettings.json`: the developer gets `acceptEdits` and `Bash(dotnet:*)`/`Bash(git:*)`;
+reviewers only read-only `git` commands).
+
+> **Branches:** in this pilot `workspace/` lives inside the factory repository, so `feat/<ticket-id>` is a branch
+> of this repository and the developer stages only `workspace/` paths. In production, make `workspace/` its own
+> repository (or a submodule) so feature branches never touch the factory's code. The agents never push.
 
 ## Configuration (`Factory` section)
 
@@ -138,6 +187,10 @@ Developing; the run continues from its saved plan. Simulated mode runs every sta
 | `Claude:TimeoutSeconds` | `900` | Per agent call |
 | `Claude:SchemaRetryCount` | `1` | Re-prompts after a schema violation |
 | `Claude:Model`, `Claude:PermissionMode`, `Claude:MaxTurns`, `Claude:ExtraArguments` | empty | Passed through to the CLI |
+| `Claude:Agents:<name>` | see appsettings | Per-agent `PermissionMode`, `AllowedTools`, `MaxTurns`, `TimeoutSeconds` |
+| `Claude:SimulatedScenario` | `ReworkLoops` | `ReworkLoops` or `HappyPath` (Simulated mode only) |
+| `Verification:Enabled`, `Verification:Commands` | `true`, build + test | Orchestrator re-checks the developer's build in `workspace/` |
+| `QaAudit:AppProject`, `QaAudit:AppUrl`, `QaAudit:DefaultRoutes` | `SampleApp/SampleApp.csproj`, `http://127.0.0.1:5243`, `/` | Passed to the QA agent for the audit |
 
 ## Durability and resume
 
@@ -145,8 +198,8 @@ Developing; the run continues from its saved plan. Simulated mode runs every sta
   afterwards the artifact, step log and next stage are saved together.
 - If the process stops mid-stage, the worker calls `RecoverInterruptedRunsAsync` on the next start and resumes
   each run at its saved stage, without repeating earlier agents.
-- `ResumeFromStepAsync(runId, stage)` (the **Resume** control) restarts a failed run at any stage whose
-  input artifacts exist; resuming Developing after 3 failed attempts grants a fresh set of attempts.
+- `ResumeFromStepAsync(runId, stage)` (the **Resume from &lt;stage&gt;** buttons) restarts a failed run at any stage
+  whose input artifacts exist; resuming Developing after 3 failed attempts grants a fresh set of attempts.
 - Rows carry an optimistic concurrency token, so two people approving at once cannot both win.
 
 ## Swapping the intake source (Jira, Freshdesk)

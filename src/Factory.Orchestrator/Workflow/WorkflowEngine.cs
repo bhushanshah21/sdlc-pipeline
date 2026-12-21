@@ -10,6 +10,7 @@ using Factory.Orchestrator.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace Factory.Orchestrator.Workflow;
 
@@ -46,6 +47,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
     private readonly FactoryPaths _paths;
     private readonly TimeProvider _time;
     private readonly ILogger<WorkflowEngine> _logger;
+    private readonly IWorkspaceVerifier _verifier;
+    private readonly FactoryOptions _options;
     private readonly ConcurrentDictionary<Guid, byte> _executing = new();
 
     public WorkflowEngine(
@@ -58,7 +61,9 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         IRunNotifier notifier,
         FactoryPaths paths,
         TimeProvider? time = null,
-        ILogger<WorkflowEngine>? logger = null)
+        ILogger<WorkflowEngine>? logger = null,
+        IWorkspaceVerifier? verifier = null,
+        IOptions<FactoryOptions>? options = null)
     {
         _dbFactory = dbFactory;
         _intake = intake;
@@ -70,6 +75,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         _paths = paths;
         _time = time ?? TimeProvider.System;
         _logger = logger ?? NullLogger<WorkflowEngine>.Instance;
+        _verifier = verifier ?? new NoopWorkspaceVerifier();
+        _options = options?.Value ?? new FactoryOptions();
     }
 
     private DateTime UtcNow => _time.GetUtcNow().UtcDateTime;
@@ -253,9 +260,10 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
                 var next = WorkflowStateMachine.OnPrDecision(approved: false, run.ReviewCycles);
                 if (next == WorkflowStage.Developing)
                 {
+                    var entry = ReworkInstructionsBuilder.ForPrRejection(feedback, run.ReviewCycles, run.DevAttempts, UtcNow);
                     run.ReviewCycles++;
                     run.DevAttempts = 0;
-                    run.PendingFeedback = feedback;
+                    await SaveReworkAsync(run, entry, run.ReviewCycles, 1, cancellationToken).ConfigureAwait(false);
                     Transition(run, next);
                 }
                 else
@@ -292,7 +300,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             throw new InvalidWorkflowTransitionException("Completed runs cannot be resumed. Start a new run instead.");
         }
 
-        var missing = WorkflowStateMachine.PrerequisitesFor(stage).Where(kind => ArtifactJson(run, kind) is null).ToList();
+        var missing = MissingArtifactsFor(run, stage);
         if (missing.Count > 0)
         {
             throw new InvalidWorkflowTransitionException(
@@ -421,42 +429,121 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         }
 
         run.DevAttempts++;
-        var json = await RunAgentAsync(db, run, AgentCatalog.Developer, ArtifactKind.DevResult, PromptBuilder.Development(run), run.DevAttempts, ct)
-            .ConfigureAwait(false);
-        if (json is null)
+        var prompt = PromptBuilder.Development(run, _paths);
+        var started = UtcNow;
+        var invocation = new AgentInvocation(run.Id, run.ItemId, WorkflowStage.Developing, AgentCatalog.Developer, ArtifactKind.DevResult,
+            prompt, run.DevAttempts, run.ReviewCycles);
+        var result = await _agents.RunAsync(invocation, ct).ConfigureAwait(false);
+        await LogAgentResultAsync(db, run, AgentCatalog.Developer, run.DevAttempts, prompt, started, result, ct).ConfigureAwait(false);
+
+        if (!result.Succeeded || result.OutputJson is null)
         {
+            if (result.FailureKind == AgentFailureKind.AgentNotDefined)
+            {
+                // A configuration problem, not a bad attempt: retrying cannot help.
+                await FailAsync(db, run, WorkflowStage.Developing, result.Error ?? "The developer agent is not defined.", null, ct).ConfigureAwait(false);
+                return;
+            }
+
+            var errors = result.ValidationErrors.Count > 0 ? Environment.NewLine + string.Join(Environment.NewLine, result.ValidationErrors.Take(25)) : "";
+            await RetryOrFailDevelopmentAsync(db, run, null,
+                $"The developer agent did not return a valid 03_dev_result.json ({result.FailureKind}).",
+                $"{result.Error}{errors}", fromVerification: false, ct).ConfigureAwait(false);
             return;
         }
 
-        var dev = FactoryJson.Deserialize<DevResultArtifact>(json) with { RunId = run.Id.ToString("D"), Attempt = run.DevAttempts };
+        var reported = FactoryJson.Deserialize<DevResultArtifact>(result.OutputJson);
+        var dev = reported with
+        {
+            RunId = run.Id.ToString("D"),
+            Attempt = run.DevAttempts,
+            Branch = BranchFor(run, reported.Branch),
+        };
         run.DevResultJson = FactoryJson.Serialize(dev);
-        var next = WorkflowStateMachine.AfterDevelopment(dev.Status, run.DevAttempts);
-        if (next == WorkflowStage.Failed)
+
+        if (!dev.IsSuccessful())
+        {
+            var reason = !dev.BuildSucceeded ? "The build failed." : !dev.TestsSucceeded ? $"{dev.TestsFailed} test(s) failed." : $"The developer reported {dev.Status}.";
+            await RetryOrFailDevelopmentAsync(db, run, dev, reason, dev.ErrorTrace, fromVerification: false, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // Trust, but verify: re-run the build and tests ourselves before spending QA and review time.
+        var verification = await _verifier.VerifyAsync(run.Id, ct).ConfigureAwait(false);
+        if (!verification.Succeeded)
+        {
+            await AddLogAsync(db, run, StepOutcome.Failed, "system", Clip($"Build verification failed: {verification.Command}", 2000), ct).ConfigureAwait(false);
+            await RetryOrFailDevelopmentAsync(db, run, dev, $"Orchestrator verification '{verification.Command}' failed.", verification.Output,
+                fromVerification: true, ct).ConfigureAwait(false);
+            return;
+        }
+
+        run.PendingFeedback = null;
+        await CompleteStageAsync(db, run, ArtifactKind.DevResult, run.DevResultJson,
+            WorkflowStateMachine.AfterDevelopmentAttempt(succeeded: true, run.DevAttempts), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Inner dev retry loop: inject the error trace into the next attempt, or fail after the last one.</summary>
+    private async Task RetryOrFailDevelopmentAsync(FactoryDbContext db, WorkflowRun run, DevResultArtifact? dev, string reason, string trace,
+        bool fromVerification, CancellationToken ct)
+    {
+        var next = WorkflowStateMachine.AfterDevelopmentAttempt(succeeded: false, run.DevAttempts);
+        var entry = ReworkInstructionsBuilder.ForDevFailure(dev, reason, trace, run.ReviewCycles, run.DevAttempts, UtcNow, fromVerification);
+        await SaveReworkAsync(run, entry, run.ReviewCycles, Math.Min(run.DevAttempts + 1, WorkflowLimits.MaxDevAttempts), ct).ConfigureAwait(false);
+        if (run.DevResultJson is not null && dev is not null)
         {
             await _artifacts.WriteAsync(run.Id, ArtifactKind.DevResult, run.DevResultJson, ct).ConfigureAwait(false);
+        }
+
+        if (next == WorkflowStage.Failed)
+        {
+            var detail = string.IsNullOrWhiteSpace(trace) ? "" : $" Last error: {FirstLine(trace)}";
             await FailAsync(db, run, WorkflowStage.Developing,
-                $"Developer reported failure on attempt {run.DevAttempts} of {WorkflowLimits.MaxDevAttempts}: {dev.Summary}", null, ct).ConfigureAwait(false);
+                $"Development failed on attempt {run.DevAttempts} of {WorkflowLimits.MaxDevAttempts}: {reason}{detail}", null, ct).ConfigureAwait(false);
             return;
         }
 
-        run.PendingFeedback = next == WorkflowStage.Developing
-            ? $"Your previous attempt ({run.DevAttempts}) reported {dev.Status}: {dev.Summary}"
-            : null;
-        await CompleteStageAsync(db, run, ArtifactKind.DevResult, run.DevResultJson, next, ct).ConfigureAwait(false);
+        await AddLogAsync(db, run, StepOutcome.Failed, "system",
+            Clip($"Dev attempt {run.DevAttempts} of {WorkflowLimits.MaxDevAttempts} failed: {reason} Retrying with the error trace.", 2000), ct)
+            .ConfigureAwait(false);
+        Transition(run, next);
+        run.IsExecuting = false;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     private async Task RunQaAsync(FactoryDbContext db, WorkflowRun run, CancellationToken ct)
     {
-        var json = await RunAgentAsync(db, run, AgentCatalog.Qa, ArtifactKind.QaReport, PromptBuilder.Qa(run), run.DevAttempts, ct)
-            .ConfigureAwait(false);
-        if (json is null)
+        var prompt = PromptBuilder.Qa(run, _paths, _options.QaAudit);
+        var started = UtcNow;
+        var invocation = new AgentInvocation(run.Id, run.ItemId, WorkflowStage.QaTesting, AgentCatalog.Qa, ArtifactKind.QaReport,
+            prompt, Math.Max(1, run.DevAttempts), run.ReviewCycles);
+        var result = await _agents.RunAsync(invocation, ct).ConfigureAwait(false);
+        await LogAgentResultAsync(db, run, AgentCatalog.Qa, Math.Max(1, run.DevAttempts), prompt, started, result, ct).ConfigureAwait(false);
+        if (!result.Succeeded || result.OutputJson is null)
         {
+            await FailAgentAsync(db, run, result, ct).ConfigureAwait(false);
             return;
         }
 
-        var qa = FactoryJson.Deserialize<QaReportArtifact>(json) with { RunId = run.Id.ToString("D"), Attempt = Math.Max(1, run.DevAttempts) };
+        var qa = FactoryJson.Deserialize<QaReportArtifact>(result.OutputJson) with
+        {
+            RunId = run.Id.ToString("D"),
+            Attempt = Math.Max(1, run.DevAttempts),
+        };
+        if (qa.Verdict == QaVerdict.Pass && qa.MigrationChecks.Any(m => m.Destructive))
+        {
+            // Safety rule 1 is not negotiable: destructive DDL can never pass QA.
+            qa = qa with { Verdict = QaVerdict.Fail, ReworkInstructions = (qa.ReworkInstructions + " Destructive DDL found; remove it.").Trim() };
+        }
+
         run.QaReportJson = FactoryJson.Serialize(qa);
         var next = WorkflowStateMachine.AfterQa(qa.Verdict, run.DevAttempts);
+        if (qa.Verdict == QaVerdict.Fail)
+        {
+            var entry = ReworkInstructionsBuilder.ForQaFailure(qa, run.ReviewCycles, run.DevAttempts, UtcNow);
+            await SaveReworkAsync(run, entry, run.ReviewCycles, Math.Min(run.DevAttempts + 1, WorkflowLimits.MaxDevAttempts), ct).ConfigureAwait(false);
+        }
+
         if (next == WorkflowStage.Failed)
         {
             await _artifacts.WriteAsync(run.Id, ArtifactKind.QaReport, run.QaReportJson, ct).ConfigureAwait(false);
@@ -465,57 +552,61 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             return;
         }
 
-        run.PendingFeedback = next == WorkflowStage.Developing ? DescribeQaFailure(qa) : null;
+        if (next != WorkflowStage.Developing)
+        {
+            run.PendingFeedback = null;
+        }
+
         await CompleteStageAsync(db, run, ArtifactKind.QaReport, run.QaReportJson, next, ct).ConfigureAwait(false);
     }
 
     private async Task RunReviewAsync(FactoryDbContext db, WorkflowRun run, CancellationToken ct)
     {
         var cycle = run.ReviewCycles + 1;
+        var commitSha = run.DevResultJson is null ? "" : FactoryJson.Deserialize<DevResultArtifact>(run.DevResultJson).CommitSha;
 
-        // Reviewers are independent, so they run in parallel; the DbContext is only touched afterwards.
+        // Fan-out: the three reviewers are independent and audit the same commit and the same QA screenshots,
+        // so they run concurrently. The DbContext is only touched after Task.WhenAll (fan-in).
         var calls = AgentCatalog.Reviewers.Select(async reviewer =>
         {
-            var prompt = PromptBuilder.Review(run, reviewer.Category);
+            var prompt = PromptBuilder.Review(run, reviewer.Category, _paths);
             var started = UtcNow;
-            var invocation = new AgentInvocation(run.Id, run.ItemId, WorkflowStage.ParallelReview, reviewer.Agent, ArtifactKind.Review, prompt, cycle);
+            var invocation = new AgentInvocation(run.Id, run.ItemId, WorkflowStage.ParallelReview, reviewer.Agent, ArtifactKind.Review, prompt, cycle,
+                run.ReviewCycles);
             var result = await _agents.RunAsync(invocation, ct).ConfigureAwait(false);
             return (reviewer.Agent, reviewer.Category, Prompt: prompt, Started: started, Result: result);
         }).ToList();
         var results = await Task.WhenAll(calls).ConfigureAwait(false);
 
-        var categories = new List<ReviewCategoryReport>();
-        string? failure = null;
+        var outputs = new List<ReviewerOutput>();
+        var failures = new List<string>();
         foreach (var (agent, category, prompt, started, result) in results)
         {
             await LogAgentResultAsync(db, run, agent, cycle, prompt, started, result, ct).ConfigureAwait(false);
             if (!result.Succeeded || result.OutputJson is null)
             {
-                failure ??= $"{agent}: {result.Error}";
+                failures.Add($"{agent}: {result.Error}");
                 continue;
             }
 
-            var report = FactoryJson.Deserialize<ReviewReportArtifact>(result.OutputJson);
-            var entry = report.Categories.FirstOrDefault(c => c.Category == category) ?? report.Categories[0];
-            categories.Add(entry with { Category = category });
+            var report = FactoryJson.Deserialize<ReviewReportArtifact>(result.OutputJson) with
+            {
+                RunId = run.Id.ToString("D"),
+                Cycle = cycle,
+                CommitSha = commitSha,
+            };
+            await _artifacts.WriteFileAsync(run.Id, ArtifactFiles.ReviewerFileName(category), FactoryJson.Serialize(report), ct).ConfigureAwait(false);
+            outputs.Add(new ReviewerOutput(category, report));
         }
 
-        if (failure is not null)
+        if (failures.Count > 0)
         {
-            await FailAsync(db, run, WorkflowStage.ParallelReview, $"Parallel review failed. {failure}", null, ct).ConfigureAwait(false);
+            await FailAsync(db, run, WorkflowStage.ParallelReview, $"Parallel review failed. {string.Join(" | ", failures)}", null, ct).ConfigureAwait(false);
             return;
         }
 
-        var verdict = categories.All(c => c.Verdict == ReviewVerdict.Approved) ? ReviewVerdict.Approved : ReviewVerdict.ChangesRequested;
-        var merged = new ReviewReportArtifact
-        {
-            RunId = run.Id.ToString("D"),
-            Cycle = cycle,
-            OverallVerdict = verdict,
-            Categories = categories.OrderBy(c => c.Category).ToList(),
-        };
+        var merged = ReviewAggregator.Merge(run.Id, cycle, commitSha, outputs);
         run.ReviewJson = FactoryJson.Serialize(merged);
-
         var check = _validator.Validate(ArtifactKind.Review, run.ReviewJson);
         if (!check.IsValid)
         {
@@ -523,20 +614,25 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             return;
         }
 
-        var next = WorkflowStateMachine.AfterReview(verdict, run.ReviewCycles);
+        var tally = ReviewAggregator.Tally(merged);
+        var next = WorkflowStateMachine.AfterReview(tally.Critical, run.ReviewCycles);
         if (next == WorkflowStage.Failed)
         {
             await _artifacts.WriteAsync(run.Id, ArtifactKind.Review, run.ReviewJson, ct).ConfigureAwait(false);
+            var titles = string.Join("; ", ReviewAggregator.CriticalFindings(merged).Take(5)
+                .Select(c => $"{ReviewAggregator.DisplayName(c.Category)}: {c.Finding.Title}"));
             await FailAsync(db, run, WorkflowStage.ParallelReview,
-                $"Review still requests changes after {WorkflowLimits.MaxReviewCycles} rework cycles.", null, ct).ConfigureAwait(false);
+                $"{tally.Critical} Critical finding(s) remain after {WorkflowLimits.MaxReviewCycles} review rework cycles; a person needs to decide. {titles}",
+                null, ct).ConfigureAwait(false);
             return;
         }
 
         if (next == WorkflowStage.Developing)
         {
+            var entry = ReworkInstructionsBuilder.ForReview(merged, run.ReviewCycles, run.DevAttempts, UtcNow);
             run.ReviewCycles++;
             run.DevAttempts = 0;
-            run.PendingFeedback = DescribeReview(merged);
+            await SaveReworkAsync(run, entry, run.ReviewCycles, 1, ct).ConfigureAwait(false);
         }
         else
         {
@@ -544,6 +640,29 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         }
 
         await CompleteStageAsync(db, run, ArtifactKind.Review, run.ReviewJson, next, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Adds <paramref name="entry"/> to the cumulative rework history, saves rework_instructions.json and queues a summary.</summary>
+    private async Task SaveReworkAsync(WorkflowRun run, ReworkEntry entry, int reviewCycle, int nextDevAttempt, CancellationToken ct)
+    {
+        var previous = run.ReworkJson is null ? null : FactoryJson.Deserialize<ReworkInstructionsArtifact>(run.ReworkJson);
+        var branch = run.DevResultJson is null ? BranchFor(run, null) : FactoryJson.Deserialize<DevResultArtifact>(run.DevResultJson).Branch;
+        var rework = ReworkInstructionsBuilder.Append(previous, run.Id, run.ItemId, branch, reviewCycle, nextDevAttempt, entry);
+        run.ReworkJson = FactoryJson.Serialize(rework);
+        run.PendingFeedback = ReworkInstructionsBuilder.Describe(rework);
+        await _artifacts.WriteAsync(run.Id, ArtifactKind.ReworkInstructions, run.ReworkJson, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The feature branch for a run: feat/&lt;ticket-id&gt;, unless the developer already reported one.</summary>
+    internal static string BranchFor(WorkflowRun run, string? reported) =>
+        !string.IsNullOrWhiteSpace(reported) && reported.StartsWith("feat/", StringComparison.Ordinal)
+            ? reported
+            : "feat/" + new string(run.ItemId.Select(c => char.IsLetterOrDigit(c) || c is '.' or '_' or '-' ? c : '-').ToArray());
+
+    private async Task FailAgentAsync(FactoryDbContext db, WorkflowRun run, AgentRunResult result, CancellationToken ct)
+    {
+        var detail = result.ValidationErrors.Count > 0 ? $" {string.Join("; ", result.ValidationErrors.Take(5))}" : "";
+        await FailAsync(db, run, run.Stage, $"{result.Error}{detail}", null, ct).ConfigureAwait(false);
     }
 
     /// <summary>Runs one agent, logs the call and returns the validated JSON, or fails the run and returns null.</summary>
@@ -557,8 +676,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             return result.OutputJson;
         }
 
-        var detail = result.ValidationErrors.Count > 0 ? $" {string.Join("; ", result.ValidationErrors.Take(5))}" : "";
-        await FailAsync(db, run, run.Stage, $"{result.Error}{detail}", null, ct).ConfigureAwait(false);
+        await FailAgentAsync(db, run, result, ct).ConfigureAwait(false);
         return null;
     }
 
@@ -673,48 +791,22 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         await db.Runs.FirstOrDefaultAsync(r => r.Id == runId, ct).ConfigureAwait(false)
         ?? throw new KeyNotFoundException($"Run {runId:D} was not found.");
 
-    internal static string? ArtifactJson(WorkflowRun run, ArtifactKind kind) => kind switch
+    /// <summary>Saved artifacts a run still lacks before it can be resumed at <paramref name="stage"/>.</summary>
+    public static IReadOnlyList<ArtifactKind> MissingArtifactsFor(WorkflowRun run, WorkflowStage stage) =>
+        WorkflowStateMachine.PrerequisitesFor(stage).Where(kind => ArtifactJson(run, kind) is null).ToList();
+
+    public static string? ArtifactJson(WorkflowRun run, ArtifactKind kind) => kind switch
     {
         ArtifactKind.Intake => run.IntakeJson,
         ArtifactKind.Plan => run.PlanJson,
         ArtifactKind.DevResult => run.DevResultJson,
         ArtifactKind.QaReport => run.QaReportJson,
         ArtifactKind.Review => run.ReviewJson,
+        ArtifactKind.ReworkInstructions => run.ReworkJson,
         _ => null,
     };
 
-    private static string DescribeQaFailure(QaReportArtifact qa)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine($"QA failed: {qa.TestsFailed} of {qa.TestsRun} tests failed.");
-        foreach (var failure in qa.Failures)
-        {
-            sb.AppendLine($"- [{failure.Severity}] {failure.Test}: {failure.Message}");
-        }
-
-        if (!string.IsNullOrWhiteSpace(qa.ReworkInstructions))
-        {
-            sb.AppendLine(qa.ReworkInstructions);
-        }
-
-        return sb.ToString().Trim();
-    }
-
-    private static string DescribeReview(ReviewReportArtifact review)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine($"Review cycle {review.Cycle} requested changes:");
-        foreach (var category in review.Categories.Where(c => c.Verdict == ReviewVerdict.ChangesRequested))
-        {
-            foreach (var finding in category.Findings)
-            {
-                var where = finding.File is null ? "" : $" ({finding.File}{(finding.Line is null ? "" : $":{finding.Line}")})";
-                sb.AppendLine($"- [{category.Category}/{finding.Severity}] {finding.Title}{where}: {finding.Description} {finding.Recommendation}".TrimEnd());
-            }
-        }
-
-        return sb.ToString().Trim();
-    }
+    private static string FirstLine(string text) => text.Trim().Split('\n')[0].Trim();
 
     private static string Describe(AgentRunResult result) =>
         $"artifact in {result.Duration.TotalSeconds:0.0}s ({result.Usage.InputTokens} in / {result.Usage.OutputTokens} out tokens).";

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enterprise-factory:schemas:06_rework_instructions",
+  "title": "ReworkInstructionsArtifact",
+  "description": "rework_instructions.json - written by the orchestrator whenever work goes back to the developer. 'current' is what to fix now; 'history' is every earlier rework, oldest first.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "runId", "itemId", "branch", "reviewCycle", "nextDevAttempt", "current", "history"],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0" },
+    "runId": { "type": "string", "format": "uuid" },
+    "itemId": { "type": "string" },
+    "branch": { "type": "string" },
+    "reviewCycle": { "type": "integer", "minimum": 0, "maximum": 2 },
+    "nextDevAttempt": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "current": { "$ref": "#/$defs/entry" },
+    "history": { "type": "array", "items": { "$ref": "#/$defs/entry" } }
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sequence", "trigger", "reviewCycle", "devAttempt", "createdUtc", "summary", "items", "errorTrace"],
+      "properties": {
+        "sequence": { "type": "integer", "minimum": 1 },
+        "trigger": { "type": "string", "enum": ["DevFailure", "BuildVerification", "QaFailure", "ReviewCritical", "PrRejected"] },
+        "reviewCycle": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "devAttempt": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "createdUtc": { "type": "string", "format": "date-time" },
+        "summary": { "type": "string" },
+        "errorTrace": { "type": "string" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "required", "title", "detail", "file", "line", "ruleId", "fix"],
+            "properties": {
+              "source": { "type": "string", "enum": ["Developer", "Build", "Qa", "Codebase", "Security", "UiUx", "Human"] },
+              "required": { "type": "boolean" },
+              "title": { "type": "string" },
+              "detail": { "type": "string" },
+              "file": { "type": "string" },
+              "line": { "type": ["integer", "null"], "minimum": 1 },
+              "ruleId": { "type": "string" },
+              "fix": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

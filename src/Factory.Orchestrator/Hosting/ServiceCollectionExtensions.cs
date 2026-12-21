@@ -54,6 +54,13 @@ public static class ServiceCollectionExtensions
                 ? sp.GetRequiredService<SimulatedAgentRunner>()
                 : sp.GetRequiredService<ClaudeAgentRunner>());
 
+        // Orchestrator-side build/test check of the developer's work (skipped in Simulated mode).
+        services.AddSingleton<CommandWorkspaceVerifier>();
+        services.AddSingleton<IWorkspaceVerifier>(sp =>
+            sp.GetRequiredService<IOptions<FactoryOptions>>().Value.Claude.Mode == AgentRunnerMode.Simulated
+                ? new NoopWorkspaceVerifier()
+                : sp.GetRequiredService<CommandWorkspaceVerifier>());
+
         services.AddSingleton<IRunQueue, ChannelRunQueue>();
         services.AddSingleton<IRunNotifier, RunNotifier>();
         services.AddSingleton<IWorkflowEngine, WorkflowEngine>();

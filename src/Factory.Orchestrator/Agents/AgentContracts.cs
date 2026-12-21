@@ -3,7 +3,7 @@ using Factory.Contracts.Workflow;
 
 namespace Factory.Orchestrator.Agents;
 
-/// <summary>One request to one agent.</summary>
+/// <summary>One request to one agent. <paramref name="ReviewCycle"/> is the number of review rework cycles used so far.</summary>
 public sealed record AgentInvocation(
     Guid RunId,
     string ItemId,
@@ -11,7 +11,8 @@ public sealed record AgentInvocation(
     string AgentName,
     ArtifactKind OutputKind,
     string Prompt,
-    int Attempt = 1);
+    int Attempt = 1,
+    int ReviewCycle = 0);
 
 public sealed record AgentUsage(long InputTokens, long OutputTokens, long CacheReadTokens, long CacheCreationTokens, decimal? CostUsd)
 {

@@ -13,7 +13,7 @@ public sealed class EngineHarness : IDisposable
 {
     private readonly TempDirectory _root = new();
 
-    public EngineHarness()
+    public EngineHarness(IWorkspaceVerifier? verifier = null)
     {
         File.Copy(RepoPaths.SampleBacklog("FEAT-001.md"), _root.Combine("backlog", "FEAT-001.md").EnsureDirectory());
         File.Copy(RepoPaths.SampleBacklog("BUG-001.md"), _root.Combine("backlog", "BUG-001.md"));
@@ -22,7 +22,7 @@ public sealed class EngineHarness : IDisposable
         Intake = new MarkdownIntakeProvider(Paths.BacklogDirectory);
         Db = new SqliteDbContextFactory();
         Engine = new WorkflowEngine(Db, Intake, Agents, new JsonSchemaArtifactValidator(), new FileArtifactStore(Paths), Queue,
-            new RunNotifier(), Paths);
+            new RunNotifier(), Paths, verifier: verifier);
     }
 
     public FactoryPaths Paths { get; }
@@ -31,6 +31,15 @@ public sealed class EngineHarness : IDisposable
     public FakeAgentRunner Agents { get; } = new();
     public RecordingRunQueue Queue { get; } = new();
     public WorkflowEngine Engine { get; }
+
+    /// <summary>Starts FEAT-001, approves the plan and executes until the next gate or failure.</summary>
+    public async Task<Guid> RunPastPlanApprovalAsync(string itemId = "FEAT-001")
+    {
+        var id = await StartAndRunToPlanApprovalAsync(itemId);
+        await Engine.ApproveAsync(id, "lead");
+        await Engine.ExecuteAsync(id);
+        return id;
+    }
 
     public async Task<WorkflowRun> GetRunAsync(Guid id)
     {

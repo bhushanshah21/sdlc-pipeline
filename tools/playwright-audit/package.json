@@ -1,0 +1,21 @@
+{
+  "name": "playwright-audit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multi-device screenshots, horizontal-overflow checks and WCAG 2.1 AA (axe-core) scans for the Enterprise Software Factory QA stage.",
+  "type": "module",
+  "bin": {
+    "playwright-audit": "./audit.mjs"
+  },
+  "scripts": {
+    "audit": "node audit.mjs",
+    "install-browsers": "playwright install chromium"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "playwright": "1.66.1"
+  }
+}

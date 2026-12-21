@@ -102,4 +102,26 @@ public sealed class WorkflowStateMachineTests
 
         Assert.Equal([WorkflowStage.AwaitingPlanApproval, WorkflowStage.AwaitingPrApproval], gates);
     }
+
+    [Theory]
+    [InlineData(true, 1, WorkflowStage.QaTesting)]
+    [InlineData(true, 3, WorkflowStage.QaTesting)]
+    [InlineData(false, 1, WorkflowStage.Developing)]
+    [InlineData(false, 2, WorkflowStage.Developing)]
+    [InlineData(false, 3, WorkflowStage.Failed)]
+    public void DevRetryLoop_RetriesUntilThreeAttempts(bool succeeded, int attempts, WorkflowStage expected) =>
+        Assert.Equal(expected, WorkflowStateMachine.AfterDevelopmentAttempt(succeeded, attempts));
+
+    [Theory]
+    [InlineData(0, 0, WorkflowStage.AwaitingPrApproval)]
+    [InlineData(0, 2, WorkflowStage.AwaitingPrApproval)]
+    [InlineData(1, 0, WorkflowStage.Developing)]
+    [InlineData(3, 1, WorkflowStage.Developing)]
+    [InlineData(1, 2, WorkflowStage.Failed)]
+    public void ReviewReworkLoop_AnyCriticalSendsWorkBack_AtMostTwice(int critical, int cyclesUsed, WorkflowStage expected) =>
+        Assert.Equal(expected, WorkflowStateMachine.AfterReview(critical, cyclesUsed));
+
+    [Fact]
+    public void ResumingReviewOrPrGate_NeedsTheQaReport() =>
+        Assert.Contains(ArtifactKind.QaReport, WorkflowStateMachine.PrerequisitesFor(WorkflowStage.ParallelReview));
 }
