@@ -1,0 +1,132 @@
+@using Factory.Orchestrator.Memory
+
+@* What pre-flight recall found for this run (00_memory_context.json) and what the curator stored after the PR decision. *@
+
+<MudText Typo="Typo.h6" HtmlTag="h3" Class="mb-1">Recalled before this run (00_memory_context.json)</MudText>
+@if (Context is null)
+{
+    <MudText Typo="Typo.body2"><em>No memory context: memory is turned off, or the run started before episodic memory was enabled.</em></MudText>
+}
+else
+{
+    <MudText Typo="Typo.body2" Class="mb-2">
+        Recalled before @Context.RecalledAtStage at @Context.GeneratedUtc.ToLocalTime().ToString("g") with <code>@Context.EmbeddingModel</code>.
+        Duplicate threshold: similarity above @Context.DuplicateThreshold.ToString("0.00").
+    </MudText>
+    @if (!Context.MemoryAvailable)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@Context.Notes</MudAlert>
+    }
+    else if (Context.PotentialDuplicate)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" role="alert">Potential duplicate. @Context.Notes</MudAlert>
+    }
+
+    <MudText Typo="Typo.subtitle1" HtmlTag="h4">Similar completed runs (@Context.SimilarRuns.Count)</MudText>
+    @if (Context.SimilarRuns.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="mb-2"><em>No similar approved runs in memory yet.</em></MudText>
+    }
+    else
+    {
+        <MudTable Items="Context.SimilarRuns" Dense="true" Breakpoint="Breakpoint.Sm" Class="mb-3" aria-label="Similar completed runs">
+            <HeaderContent>
+                <MudTh>Similarity</MudTh>
+                <MudTh>Item</MudTh>
+                <MudTh>Summary</MudTh>
+                <MudTh>Files</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Similarity">
+                    @context.Score.ToString("0.00")
+                    @if (context.IsPotentialDuplicate)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">Potential duplicate</MudChip>
+                    }
+                </MudTd>
+                <MudTd DataLabel="Item"><MudLink Href="@($"runs/{context.RunId}")">@context.ItemId</MudLink>: @context.Title</MudTd>
+                <MudTd DataLabel="Summary">@context.Summary</MudTd>
+                <MudTd DataLabel="Files">@string.Join(", ", context.ModifiedFiles)</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+
+    <MudText Typo="Typo.subtitle1" HtmlTag="h4">Lessons learned (@Context.Lessons.Count)</MudText>
+    @if (Context.Lessons.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="mb-2"><em>No relevant lessons in memory yet.</em></MudText>
+    }
+    else
+    {
+        <ul class="violation-list mb-3">
+            @foreach (var lesson in Context.Lessons)
+            {
+                <li>
+                    <MudChip T="string" Size="Size.Small" Color="@LessonColor(lesson.Category)">@lesson.Category</MudChip>
+                    <strong>@lesson.Title</strong> (@lesson.Score.ToString("0.00"), from <MudLink Href="@($"runs/{lesson.RunId}")">@lesson.ItemId</MudLink>):
+                    @lesson.Problem <em>Fix:</em> @lesson.Resolution
+                </li>
+            }
+        </ul>
+    }
+}
+
+<MudDivider Class="my-3" />
+<MudText Typo="Typo.h6" HtmlTag="h3" Class="mb-1">Memory curation after the PR decision</MudText>
+@if (Curations.Count == 0)
+{
+    <MudText Typo="Typo.body2"><em>Nothing curated yet. The Memory Curator runs when a person approves or rejects the PR.</em></MudText>
+}
+else
+{
+    @foreach (var curation in Curations)
+    {
+        var record = MemoryExplorer.ParseCurated(curation.CuratedJson);
+        <MudPaper Outlined="true" Class="pa-3 mb-2" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="2">
+                <MudText Typo="Typo.subtitle2" HtmlTag="h4">#@curation.Sequence PR @curation.Outcome.ToString().ToLowerInvariant() by @curation.RequestedBy</MudText>
+                <MudChip T="string" Size="Size.Small" Color="@StatusColor(curation.Status)">@curation.Status</MudChip>
+                @if (curation.Status == CurationStatus.Succeeded)
+                {
+                    <MudText Typo="Typo.body2">Indexed @curation.IndexedRuns run(s) and @curation.IndexedLessons lesson(s).</MudText>
+                }
+            </MudStack>
+            @if (curation.Error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@curation.Error</MudAlert>
+            }
+            @if (record is not null)
+            {
+                <MudText Typo="Typo.body2" Class="mt-2"><strong>@record.Title.</strong> @record.Summary</MudText>
+                @if (record.RuleSuggestions.Count > 0)
+                {
+                    <MudText Typo="Typo.body2" Class="mt-1">
+                        @record.RuleSuggestions.Count rule suggestion(s) waiting for review on the <MudLink Href="memory?tab=suggestions">Memory &amp; Lessons Learned</MudLink> page.
+                    </MudText>
+                }
+            }
+        </MudPaper>
+    }
+}
+
+@code {
+    [Parameter] public MemoryContextArtifact? Context { get; set; }
+    [Parameter] public IReadOnlyList<MemoryCuration> Curations { get; set; } = [];
+
+    internal static Color LessonColor(LessonCategory category) => category switch
+    {
+        LessonCategory.Owasp => Color.Error,
+        LessonCategory.Accessibility => Color.Secondary,
+        LessonCategory.Sql => Color.Info,
+        LessonCategory.HumanFeedback => Color.Warning,
+        _ => Color.Default,
+    };
+
+    internal static Color StatusColor(CurationStatus status) => status switch
+    {
+        CurationStatus.Succeeded => Color.Success,
+        CurationStatus.Failed => Color.Error,
+        CurationStatus.Running => Color.Info,
+        _ => Color.Default,
+    };
+}

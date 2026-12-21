@@ -8,6 +8,10 @@ public sealed class FactoryDbContext(DbContextOptions<FactoryDbContext> options)
 
     public DbSet<WorkflowStepLog> StepLogs => Set<WorkflowStepLog>();
 
+    public DbSet<MemoryCuration> MemoryCurations => Set<MemoryCuration>();
+
+    public DbSet<RuleSuggestionRecord> RuleSuggestions => Set<RuleSuggestionRecord>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("factory");
@@ -50,6 +54,44 @@ public sealed class FactoryDbContext(DbContextOptions<FactoryDbContext> options)
             step.Property(s => s.AgentSessionId).HasMaxLength(128);
             step.Property(s => s.CostUsd).HasPrecision(18, 6);
             step.HasIndex(s => new { s.RunId, s.Sequence }).IsUnique();
+        });
+
+        modelBuilder.Entity<MemoryCuration>(curation =>
+        {
+            curation.ToTable("MemoryCurations");
+            curation.HasKey(c => c.Id);
+            curation.Property(c => c.ItemId).HasMaxLength(64).IsRequired();
+            curation.Property(c => c.Outcome).HasConversion<string>().HasMaxLength(16);
+            curation.Property(c => c.Status).HasConversion<string>().HasMaxLength(16);
+            curation.Property(c => c.RequestedBy).HasMaxLength(128).IsRequired();
+            curation.Property(c => c.HumanComment).HasMaxLength(4000);
+            curation.Property(c => c.Error).HasMaxLength(4000);
+            curation.Property(c => c.EmbeddingModel).HasMaxLength(128);
+            curation.Property(c => c.CostUsd).HasPrecision(18, 6);
+            curation.HasIndex(c => c.Status);
+            curation.HasIndex(c => new { c.RunId, c.Sequence }).IsUnique();
+            curation.HasOne(c => c.Run)
+                .WithMany(r => r.Curations)
+                .HasForeignKey(c => c.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RuleSuggestionRecord>(suggestion =>
+        {
+            suggestion.ToTable("RuleSuggestions");
+            suggestion.HasKey(s => s.Id);
+            suggestion.Property(s => s.ItemId).HasMaxLength(64).IsRequired();
+            suggestion.Property(s => s.TargetFile).HasMaxLength(256).IsRequired();
+            suggestion.Property(s => s.Bullet).HasMaxLength(400).IsRequired();
+            suggestion.Property(s => s.Rationale).HasMaxLength(600).IsRequired();
+            suggestion.Property(s => s.Status).HasConversion<string>().HasMaxLength(16);
+            suggestion.Property(s => s.DecidedBy).HasMaxLength(128);
+            suggestion.Property(s => s.DecisionNote).HasMaxLength(1000);
+            suggestion.HasIndex(s => s.Status);
+            suggestion.HasOne(s => s.Curation)
+                .WithMany(c => c.RuleSuggestions)
+                .HasForeignKey(s => s.CurationId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 

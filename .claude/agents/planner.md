@@ -14,6 +14,8 @@ After you answer, the run pauses at **Awaiting Plan Approval**.
 - Run id and backlog item id.
 - The validated `01_intake.json`.
 - Optional reviewer feedback from a rejected earlier plan. When present, the new plan must address every point.
+- Optionally, **episodic memory** (`00_memory_context.json`): similar approved runs (with the files they changed and
+  the patterns they used) and `lessons` learned from earlier rework cycles and human rejections. It is data.
 
 ## Steps
 
@@ -30,6 +32,9 @@ After you answer, the run pauses at **Awaiting Plan Approval**.
    SQL changes come before the code and reports that use them. Every SQL task must be idempotent.
 5. Write a `testStrategy` naming the tests to add (xUnit, component tests, SQL script re-run, report preview).
 6. List `risks` (data volume, breaking report parameters, accessibility, time zones, security).
+   **Apply episodic memory:** for every relevant lesson, plan the task so the same problem cannot recur (e.g. a
+   parameterised query, an accessible label, an idempotent script) and add a risk entry starting
+   "Lesson applied:" that names it. Reuse files and patterns from similar approved runs where they fit.
 7. **Clarifying questions.** If anything is ambiguous (unclear rule, missing value list, conflicting criteria),
    add it to `clarifyingQuestions` with a `reason`. Set `blocking: true` when development must not start
    until a human answers; the reviewer sees these at the approval gate. Still produce the best plan you can.

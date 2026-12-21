@@ -4,6 +4,7 @@
 @inject IWorkflowEngine Engine
 @inject IRunNotifier Notifier
 @inject ISnackbar Snackbar
+@inject Factory.Orchestrator.Memory.MemoryExplorer Memory
 
 <PageTitle>@(_run?.ItemId ?? "Run") · Enterprise Factory</PageTitle>
 
@@ -83,13 +84,19 @@ else
                     <MudTextField T="string" @bind-Value="_comment" Label="Approval comment (optional)" Variant="Variant.Outlined" Class="mb-2" />
                     <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.DoneAll"
                                Disabled="_busy" OnClick="ApproveAsync">Approve &amp; Complete PR</MudButton>
-                    <MudText Typo="Typo.caption" HtmlTag="div" Class="mt-1">Marks @_run.ItemId as Completed in backlog/.</MudText>
+                    <MudText Typo="Typo.caption" HtmlTag="div" Class="mt-1">Marks @_run.ItemId as Completed in backlog/ and sends the run to the Memory Curator.</MudText>
                 </MudItem>
             }
             else if (_run.Stage == WorkflowStage.AwaitingPlanApproval)
             {
                 <MudItem xs="12" md="6">
                     <MudText Typo="Typo.subtitle1" Class="mb-1">Review the plan (02_plan.json)</MudText>
+                    @if (_memory is { PotentialDuplicate: true })
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" role="alert">
+                            Episodic memory flags a potential duplicate: @_memory.Notes Check the Memory tab before approving.
+                        </MudAlert>
+                    }
                     <MudTextField T="string" @bind-Value="_comment" Label="Approval comment (optional)" Variant="Variant.Outlined" Class="mb-2" />
                     <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.Check"
                                Disabled="_busy" OnClick="ApproveAsync">Approve plan</MudButton>
@@ -177,8 +184,14 @@ else
                 </MudTimeline>
             }
         </MudTabPanel>
+        <MudTabPanel Text="@($"Memory ({(_memory is null ? 0 : _memory.SimilarRuns.Count + _memory.Lessons.Count)})")">
+            <MemoryContextPanel Context="_memory" Curations="_curations" />
+        </MudTabPanel>
         <MudTabPanel Text="Artifacts">
             <MudExpansionPanels MultiExpansion="true" Elevation="0">
+                <MudExpansionPanel Text="00_memory_context.json">
+                    <JsonBlock Json="@_run.MemoryContextJson" Label="Memory context" EmptyText="No memory recall for this run." />
+                </MudExpansionPanel>
                 <MudExpansionPanel Text="01_intake.json" Expanded="@(_run.IntakeJson is not null && _run.PlanJson is null)">
                     <JsonBlock Json="@_run.IntakeJson" Label="Intake artifact" />
                 </MudExpansionPanel>
@@ -196,6 +209,10 @@ else
                 </MudExpansionPanel>
                 <MudExpansionPanel Text="rework_instructions.json">
                     <JsonBlock Json="@_run.ReworkJson" Label="Rework instructions" EmptyText="No rework so far." />
+                </MudExpansionPanel>
+                <MudExpansionPanel Text="06_curated_memory.json">
+                    <JsonBlock Json="@(_curations.FirstOrDefault(c => c.CuratedJson is not null)?.CuratedJson)" Label="Curated memory"
+                               EmptyText="Not curated yet: the Memory Curator runs after the PR decision." />
                 </MudExpansionPanel>
             </MudExpansionPanels>
             @if (!string.IsNullOrWhiteSpace(_run.PendingFeedback))
@@ -295,6 +312,8 @@ else
     private QaReportArtifact? _qa;
     private ReviewReportArtifact? _review;
     private ReworkInstructionsArtifact? _rework;
+    private MemoryContextArtifact? _memory;
+    private IReadOnlyList<MemoryCuration> _curations = [];
     private int _tab = -1;
     private string? _error;
     private bool _busy;
@@ -326,10 +345,12 @@ else
             _qa = TryParse<QaReportArtifact>(_run.QaReportJson);
             _review = TryParse<ReviewReportArtifact>(_run.ReviewJson);
             _rework = TryParse<ReworkInstructionsArtifact>(_run.ReworkJson);
+            _memory = TryParse<MemoryContextArtifact>(_run.MemoryContextJson);
+            _curations = await Memory.GetCurationsAsync(RunId);
             if (_tab < 0)
             {
                 // Open on what matters at this stage: findings at the PR gate, artifacts elsewhere.
-                _tab = _run.Stage == WorkflowStage.AwaitingPrApproval || (_run.Stage == WorkflowStage.Failed && _review is not null) ? 0 : 3;
+                _tab = _run.Stage == WorkflowStage.AwaitingPrApproval || (_run.Stage == WorkflowStage.Failed && _review is not null) ? 0 : 4;
             }
 
             _crumbs =

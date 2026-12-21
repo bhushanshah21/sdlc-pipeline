@@ -2,6 +2,7 @@ using Factory.Contracts.Validation;
 using Factory.Orchestrator.Agents;
 using Factory.Orchestrator.Configuration;
 using Factory.Orchestrator.Intake;
+using Factory.Orchestrator.Memory;
 using Factory.Orchestrator.Persistence;
 using Factory.Orchestrator.Workflow;
 using Microsoft.EntityFrameworkCore;
@@ -13,7 +14,7 @@ public sealed class EngineHarness : IDisposable
 {
     private readonly TempDirectory _root = new();
 
-    public EngineHarness(IWorkspaceVerifier? verifier = null)
+    public EngineHarness(IWorkspaceVerifier? verifier = null, IMemoryRecall? recall = null, IMemoryCurationQueue? curations = null)
     {
         File.Copy(RepoPaths.SampleBacklog("FEAT-001.md"), _root.Combine("backlog", "FEAT-001.md").EnsureDirectory());
         File.Copy(RepoPaths.SampleBacklog("BUG-001.md"), _root.Combine("backlog", "BUG-001.md"));
@@ -22,7 +23,7 @@ public sealed class EngineHarness : IDisposable
         Intake = new MarkdownIntakeProvider(Paths.BacklogDirectory);
         Db = new SqliteDbContextFactory();
         Engine = new WorkflowEngine(Db, Intake, Agents, new JsonSchemaArtifactValidator(), new FileArtifactStore(Paths), Queue,
-            new RunNotifier(), Paths, verifier: verifier);
+            new RunNotifier(), Paths, verifier: verifier, memoryRecall: recall, curationQueue: curations);
     }
 
     public FactoryPaths Paths { get; }

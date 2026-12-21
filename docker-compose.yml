@@ -1,6 +1,7 @@
 # Local SQL Server for the Enterprise Factory pilot.
 #   cp .env.example .env   # then read the SQL Server license and set MSSQL_ACCEPT_EULA=Y
 #   docker compose up -d sqlserver
+#   docker compose up -d qdrant      # episodic memory (vector store) for recall and the curator
 # Optional: create and seed the workspace sample database too:
 #   docker compose --profile sample-data up sample-db-init
 name: enterprise-factory
@@ -45,5 +46,24 @@ services:
         $$SQLCMD -Q "IF DB_ID('SampleSales') IS NULL CREATE DATABASE SampleSales;"
         for f in /scripts/0*.sql; do echo "Running $$f"; $$SQLCMD -d SampleSales -i "$$f"; done
 
+  # Self-hosted Qdrant: episodic memory for pre-flight recall and the post-approval Memory Curator.
+  # Collections factory_completed_runs and factory_lessons_learned are created by the orchestrator.
+  # Dashboard UI: http://localhost:6333/dashboard
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: factory-qdrant
+    ports:
+      - "6333:6333"   # HTTP / REST (used by QdrantMemoryStore)
+      - "6334:6334"   # gRPC
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+      # To require an API key, uncomment and set QDRANT_API_KEY in .env, then put the same value in
+      # Factory:Memory:Qdrant:ApiKey through user-secrets or an environment variable (never in git).
+      # QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY in .env}
+    volumes:
+      - factory-qdrantdata:/qdrant/storage
+    restart: unless-stopped
+
 volumes:
   factory-sqldata:
+  factory-qdrantdata:

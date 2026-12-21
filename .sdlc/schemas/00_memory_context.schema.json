@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enterprise-factory:schemas:00_memory_context",
+  "title": "MemoryContextArtifact",
+  "description": "00_memory_context.json - written by the orchestrator before Intake and refreshed before Planning: the most similar approved runs and the most relevant lessons learned from episodic memory (Qdrant).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "runId", "itemId", "recalledAtStage", "generatedUtc", "queryText", "memoryAvailable",
+    "embeddingModel", "duplicateThreshold", "potentialDuplicate", "similarRuns", "lessons", "notes"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0" },
+    "runId": { "type": "string", "format": "uuid" },
+    "itemId": { "type": "string" },
+    "recalledAtStage": { "type": "string", "enum": ["Intake", "Planning"] },
+    "generatedUtc": { "type": "string", "format": "date-time" },
+    "queryText": { "type": "string" },
+    "memoryAvailable": { "type": "boolean", "description": "False when the memory store or embedder could not be reached." },
+    "embeddingModel": { "type": "string" },
+    "duplicateThreshold": { "type": "number", "minimum": 0, "maximum": 1 },
+    "potentialDuplicate": { "type": "boolean", "description": "True when any similar run scores above duplicateThreshold." },
+    "similarRuns": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/recalledRun" } },
+    "lessons": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/recalledLesson" } },
+    "notes": { "type": "string" }
+  },
+  "$defs": {
+    "stackLayer": { "type": "string", "enum": ["Blazor", "SQL", "SSRS", "PowerBI"] },
+    "recalledRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "itemId", "title", "summary", "score", "isPotentialDuplicate", "modifiedFiles", "architecturePatterns", "stackTags", "completedUtc"],
+      "properties": {
+        "runId": { "type": "string", "format": "uuid" },
+        "itemId": { "type": "string" },
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "score": { "type": "number", "minimum": -1, "maximum": 1, "description": "Cosine similarity to the query." },
+        "isPotentialDuplicate": { "type": "boolean" },
+        "modifiedFiles": { "type": "array", "items": { "type": "string" } },
+        "architecturePatterns": { "type": "array", "items": { "type": "string" } },
+        "stackTags": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/stackLayer" } },
+        "completedUtc": { "type": "string", "format": "date-time" }
+      }
+    },
+    "recalledLesson": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lessonId", "runId", "itemId", "category", "title", "problem", "resolution", "score", "stackTags"],
+      "properties": {
+        "lessonId": { "type": "string", "format": "uuid" },
+        "runId": { "type": "string", "format": "uuid" },
+        "itemId": { "type": "string" },
+        "category": { "type": "string", "enum": ["HumanFeedback", "Owasp", "Accessibility", "Sql", "Codebase", "Build", "Qa"] },
+        "title": { "type": "string" },
+        "problem": { "type": "string" },
+        "resolution": { "type": "string" },
+        "score": { "type": "number", "minimum": -1, "maximum": 1 },
+        "stackTags": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/stackLayer" } }
+      }
+    }
+  }
+}

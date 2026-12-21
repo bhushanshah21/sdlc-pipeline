@@ -52,6 +52,9 @@ public sealed class WorkflowRun
     /// <summary>Latest rework_instructions.json, including the cumulative history of every rework.</summary>
     public string? ReworkJson { get; set; }
 
+    /// <summary>Latest 00_memory_context.json: what pre-flight recall found before Intake / Planning.</summary>
+    public string? MemoryContextJson { get; set; }
+
     public long TotalInputTokens { get; set; }
     public long TotalOutputTokens { get; set; }
     public decimal TotalCostUsd { get; set; }
@@ -65,4 +68,6 @@ public sealed class WorkflowRun
     public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
 
     public List<WorkflowStepLog> Steps { get; set; } = [];
+
+    public List<MemoryCuration> Curations { get; set; } = [];
 }

@@ -23,6 +23,160 @@ namespace Factory.Orchestrator.Persistence.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("Factory.Orchestrator.Persistence.MemoryCuration", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("CompletedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal?>("CostUsd")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("decimal(18,6)");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CuratedJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<long>("DurationMs")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("EmbeddingModel")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(4000)
+                        .HasColumnType("nvarchar(4000)");
+
+                    b.Property<string>("HumanComment")
+                        .HasMaxLength(4000)
+                        .HasColumnType("nvarchar(4000)");
+
+                    b.Property<int>("IndexedLessons")
+                        .HasColumnType("int");
+
+                    b.Property<int>("IndexedRuns")
+                        .HasColumnType("int");
+
+                    b.Property<long>("InputTokens")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ItemId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<long>("OutputTokens")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("PromptText")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("RawOutput")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("RequestedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Sequence")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("StartedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Status");
+
+                    b.HasIndex("RunId", "Sequence")
+                        .IsUnique();
+
+                    b.ToTable("MemoryCurations", "factory");
+                });
+
+            modelBuilder.Entity("Factory.Orchestrator.Persistence.RuleSuggestionRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Bullet")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("CurationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("DecidedBy")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTime?>("DecidedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("DecisionNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("ItemId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Rationale")
+                        .IsRequired()
+                        .HasMaxLength(600)
+                        .HasColumnType("nvarchar(600)");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TargetFile")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CurationId");
+
+                    b.HasIndex("Status");
+
+                    b.ToTable("RuleSuggestions", "factory");
+                });
+
             modelBuilder.Entity("Factory.Orchestrator.Persistence.WorkflowRun", b =>
                 {
                     b.Property<Guid>("Id")
@@ -82,6 +236,9 @@ namespace Factory.Orchestrator.Persistence.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("LastErrorStackTrace")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("MemoryContextJson")
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("PendingFeedback")
@@ -241,6 +398,28 @@ namespace Factory.Orchestrator.Persistence.Migrations
                     b.ToTable("WorkflowStepLogs", "factory");
                 });
 
+            modelBuilder.Entity("Factory.Orchestrator.Persistence.MemoryCuration", b =>
+                {
+                    b.HasOne("Factory.Orchestrator.Persistence.WorkflowRun", "Run")
+                        .WithMany("Curations")
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Run");
+                });
+
+            modelBuilder.Entity("Factory.Orchestrator.Persistence.RuleSuggestionRecord", b =>
+                {
+                    b.HasOne("Factory.Orchestrator.Persistence.MemoryCuration", "Curation")
+                        .WithMany("RuleSuggestions")
+                        .HasForeignKey("CurationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Curation");
+                });
+
             modelBuilder.Entity("Factory.Orchestrator.Persistence.WorkflowStepLog", b =>
                 {
                     b.HasOne("Factory.Orchestrator.Persistence.WorkflowRun", "Run")
@@ -252,8 +431,15 @@ namespace Factory.Orchestrator.Persistence.Migrations
                     b.Navigation("Run");
                 });
 
+            modelBuilder.Entity("Factory.Orchestrator.Persistence.MemoryCuration", b =>
+                {
+                    b.Navigation("RuleSuggestions");
+                });
+
             modelBuilder.Entity("Factory.Orchestrator.Persistence.WorkflowRun", b =>
                 {
+                    b.Navigation("Curations");
+
                     b.Navigation("Steps");
                 });
 #pragma warning restore 612, 618

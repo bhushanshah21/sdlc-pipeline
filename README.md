@@ -11,6 +11,10 @@ backlog/*.md ──► Intake ──► Planning ──► Awaiting Plan Approva
                                             └────────┘                  └──── changes requested / PR rejected ┘
 ```
 
+Episodic memory (Step 3): before Intake and Planning the orchestrator recalls the most similar **approved** runs and
+the most relevant **lessons learned** from Qdrant (`00_memory_context.json`), and after a person approves or rejects
+the PR the **Memory Curator** agent distils the run into `06_curated_memory.json`, which is indexed back into Qdrant.
+
 Rework limits: **3 dev attempts** per review cycle (failed build or tests, schema violation, failed orchestrator
 verification, or QA failure, each retried with the error trace), **2 review cycles** (any Critical review finding,
 or PR rejection). Any failed or interrupted run can be resumed from a stage with `ResumeFromStepAsync(runId, stage)`.
@@ -20,19 +24,20 @@ or PR rejection). Any failed or interrupted run can be resumed from a stage with
 ```
 EnterpriseFactory.sln
 ├── src/
-│   ├── Factory.Contracts/      Artifact records (01–05), WorkflowStage, IIntakeProvider, JSON Schema validator
-│   ├── Factory.Orchestrator/   MarkdownIntakeProvider, EF Core state store + migration, ClaudeAgentRunner, WorkflowEngine, worker
-│   └── Factory.Dashboard/      Blazor Web App (Interactive Server, MudBlazor): backlog, Kanban board, run detail
+│   ├── Factory.Contracts/      Artifact records (00–06), WorkflowStage, IIntakeProvider, JSON Schema validator
+│   ├── Factory.Orchestrator/   MarkdownIntakeProvider, EF Core state store + migrations, ClaudeAgentRunner, WorkflowEngine, worker,
+│   │                           Memory/ (embedders, QdrantMemoryStore, recall, MemoryCurator, curation worker)
+│   └── Factory.Dashboard/      Blazor Web App (Interactive Server, MudBlazor): backlog, Kanban board, run detail, memory
 ├── tests/Factory.Tests/        xUnit: YAML parsing, schemas, state machine, rework caps, review aggregator, CLI runner, pages
 ├── tools/playwright-audit/     audit.mjs: Desktop/Tablet/Mobile screenshots, overflow and WCAG 2.1 AA (axe-core) checks
 ├── backlog/                    Pilot intake source: FEAT-001.md, BUG-001.md
 ├── workspace/                  Target app the agents change: SampleApp (Blazor + EF Core), Database/*.sql, Reports/SSRS/MonthlySales.rdl
 ├── .sdlc/schemas/              JSON Schemas for every hand-off (embedded into Factory.Contracts at build time)
 ├── .sdlc/runs/<runId>/         Validated artifacts per run (git-ignored)
-├── .claude/agents/             intake, planner, developer, qa, reviewer-codebase, reviewer-security, reviewer-uiux
+├── .claude/agents/             intake, planner, developer, qa, reviewer-codebase, reviewer-security, reviewer-uiux, curator
 ├── .claude/rules/              blazor.md, sql-efcore.md, bi-reporting.md (scoped by file path)
 ├── CLAUDE.md                   Global .NET / EF Core / safety rules
-└── docker-compose.yml          Local SQL Server 2022
+└── docker-compose.yml          Local SQL Server 2022 and Qdrant (episodic memory)
 ```
 
 ## Prerequisites
@@ -173,6 +178,60 @@ reviewers only read-only `git` commands).
 > of this repository and the developer stages only `workspace/` paths. In production, make `workspace/` its own
 > repository (or a submodule) so feature branches never touch the factory's code. The agents never push.
 
+## 7. Episodic memory, recall and the Memory Curator (Step 3)
+
+```bash
+docker compose up -d qdrant          # REST on 6333, gRPC on 6334, data in the factory-qdrantdata volume
+curl http://localhost:6333/collections
+```
+
+The orchestrator creates two collections on first use (cosine distance; sized from the embedder):
+
+| Collection | One point per | Vectors | Payload |
+| --- | --- | --- | --- |
+| `factory_completed_runs` | **approved** run (point id = run id) | `request` (the ticket as asked), `content` (what was built) | title, summary, rationale, plan summary, modified files, architecture patterns, stack tags, approver |
+| `factory_lessons_learned` | lesson (deterministic id per curation) | `content` | category (`Owasp`, `Accessibility`, `Sql`, `HumanFeedback`, `Codebase`, `Build`, `Qa`), problem, resolution, recurring, rule ids, PR outcome |
+
+**Pre-flight recall.** Before Intake the orchestrator embeds the backlog item and asks Qdrant for the top 3 similar
+completed runs (on their `request` vector) and the top 3 lessons, writes `.sdlc/runs/<runId>/00_memory_context.json`
+(schema `00_memory_context.schema.json`) and adds it to the intake prompt. A run scoring **above 0.85** is flagged
+`isPotentialDuplicate`; the dashboard shows the warning at the plan gate. Before Planning, recall runs again with the
+intake agent's normalised summary (a flagged duplicate stays flagged) and the planner is asked to apply every
+relevant lesson. If Qdrant or the embedder is unreachable, the run carries on with `memoryAvailable: false`.
+
+**Post-approval indexing.** *Approve & Complete PR* or *Reject with feedback* at the PR gate queues a curation in
+`factory.MemoryCurations` in the same save as the decision (so it survives restarts). The background
+`MemoryCurationWorker` runs the `curator` agent (`.claude/agents/curator.md`), validates `06_curated_memory.json`
+against `06_curated_memory.schema.json`, embeds it and upserts it:
+
+- **Approved:** one completed-run point plus its lessons.
+- **Rejected:** lessons only (the reviewer's feedback is always one); unverified code never becomes a completed-run memory.
+- **Rule suggestions** (bullets for `CLAUDE.md` or `.claude/rules/*.md`) go to `factory.RuleSuggestions` as *Pending*.
+  Accept or dismiss them on the **Memory & Lessons Learned** page; nothing ever edits those files automatically, so
+  add accepted bullets in a normal reviewed change.
+
+A failed curation (e.g. Qdrant was down) shows on the Memory page with a **Retry** button; re-running it overwrites
+the same points instead of duplicating them. Plan decisions do not trigger the curator.
+
+**Dashboard.** *Memory & Lessons Learned* (`/memory`) searches both collections, lists curations and the rule
+suggestions to review (`?tab=lessons|suggestions|curations`, `?q=...`). Each run's **Memory** tab shows what was
+recalled for it and what was curated from it.
+
+**Embeddings.** The default `Local` embedder is a deterministic feature-hashing model (384 dimensions): no network,
+no API key, so `dotnet test` and offline pilots work out of the box. For semantic search switch provider; keys come
+only from user-secrets or environment variables, never from `appsettings.json`:
+
+```bash
+dotnet user-secrets set "Factory:Memory:Embedding:Provider" "Voyage" --project src/Factory.Dashboard   # or OpenAI, Ollama
+dotnet user-secrets set "Factory:Memory:Embedding:ApiKey" "<key>" --project src/Factory.Dashboard      # not needed for Ollama
+```
+
+Changing the embedding model changes the vector size, so also point `Factory:Memory:Qdrant:*Collection` at new
+collection names (the store refuses to mix sizes and says so). Offline without Docker, set `Factory:Memory:Store=InMemory`
+(optionally `Factory:Memory:InMemoryFilePath=.sdlc/memory/local-memory.json` to keep it across restarts).
+
+A real round trip test is opt-in: `FACTORY_TEST_QDRANT_URL=http://localhost:6333 dotnet test --filter Category=Integration`.
+
 ## Configuration (`Factory` section)
 
 | Key | Default | Meaning |
@@ -191,6 +250,14 @@ reviewers only read-only `git` commands).
 | `Claude:SimulatedScenario` | `ReworkLoops` | `ReworkLoops` or `HappyPath` (Simulated mode only) |
 | `Verification:Enabled`, `Verification:Commands` | `true`, build + test | Orchestrator re-checks the developer's build in `workspace/` |
 | `QaAudit:AppProject`, `QaAudit:AppUrl`, `QaAudit:DefaultRoutes` | `SampleApp/SampleApp.csproj`, `http://127.0.0.1:5243`, `/` | Passed to the QA agent for the audit |
+| `Memory:Enabled` | `true` | Pre-flight recall and post-approval curation |
+| `Memory:Store` | `Qdrant` | `Qdrant` or `InMemory` (tests, offline demos; `Memory:InMemoryFilePath` persists it) |
+| `Memory:Qdrant:Url`, `Memory:Qdrant:ApiKey` | `http://localhost:6333`, none | REST endpoint; the key only via user-secrets/env |
+| `Memory:Qdrant:CompletedRunsCollection`, `Memory:Qdrant:LessonsCollection` | `factory_completed_runs`, `factory_lessons_learned` | Collection names |
+| `Memory:Embedding:Provider` | `Local` | `Local`, `OpenAI`, `Voyage` or `Ollama` (`Model`, `BaseUrl`, `ApiKey`, `Dimensions`) |
+| `Memory:RecallTopRuns`, `Memory:RecallTopLessons` | `3`, `3` | How much recall puts in `00_memory_context.json` |
+| `Memory:DuplicateThreshold` | `0.85` | A similar run scoring strictly above this is a potential duplicate |
+| `Memory:CurateOnApproval`, `Memory:CurateOnRejection` | `true`, `true` | Which PR decisions run the curator |
 
 ## Durability and resume
 

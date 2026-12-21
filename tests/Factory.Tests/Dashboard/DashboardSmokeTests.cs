@@ -145,6 +145,67 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
     }
 
     [Fact]
+    public async Task MemoryPage_ShowsStoreStatusSearchAndTheReviewTabs()
+    {
+        using var client = _factory.CreateClient();
+
+        var html = await client.GetStringAsync("/memory");
+
+        Assert.Contains("Memory &amp; Lessons Learned", html, StringComparison.Ordinal);
+        Assert.Contains("Store reachable", html, StringComparison.Ordinal);
+        Assert.Contains("local-hash-384", html, StringComparison.Ordinal);
+        Assert.Contains("Search past runs and lessons", html, StringComparison.Ordinal);
+        Assert.Contains("Rule suggestions (", html, StringComparison.Ordinal);
+        Assert.Contains("Lessons learned (", html, StringComparison.Ordinal);
+        Assert.Contains("Curations (", html, StringComparison.Ordinal);
+        var suggestions = await client.GetStringAsync("/memory?tab=suggestions");
+        Assert.Contains("Nothing edits CLAUDE.md or .claude/rules/ automatically", suggestions, StringComparison.Ordinal);
+        Assert.Contains("href=\"memory\"", html, StringComparison.Ordinal); // nav link
+    }
+
+    [Fact]
+    public async Task ApprovingAPr_CuratesTheRun_IntoMemory_AndTheNextRunRecallsIt()
+    {
+        var engine = _factory.Services.GetRequiredService<IWorkflowEngine>();
+        var runId = await engine.StartRunAsync("FEAT-903", "smoke-test");
+        await engine.ExecuteAsync(runId);
+        await WaitForStageAsync(runId, WorkflowStage.AwaitingPlanApproval);
+        await engine.ApproveAsync(runId, "smoke-test");
+        await engine.ExecuteAsync(runId);
+        await WaitForStageAsync(runId, WorkflowStage.AwaitingPrApproval);
+
+        await engine.ApproveAsync(runId, "smoke-test", "Approved in the smoke test");
+        var curation = await WaitForCurationAsync(runId);
+
+        Assert.Equal(CurationStatus.Succeeded, curation.Status);
+        Assert.Equal(1, curation.IndexedRuns);
+        Assert.True(curation.IndexedLessons >= 2, $"lessons: {curation.IndexedLessons}"); // build failure + OWASP critical
+        using var client = _factory.CreateClient();
+        var memory = await client.GetStringAsync("/memory?q=region+filter+sales+page");
+        Assert.Contains("FEAT-903", memory, StringComparison.Ordinal);
+        Assert.Contains("Similarity", memory, StringComparison.Ordinal);
+        Assert.Contains("rule suggestion(s) from the Memory Curator are waiting", memory, StringComparison.Ordinal);
+        var lessons = await client.GetStringAsync("/memory?tab=lessons&q=SQL+injection");
+        Assert.Contains("SQL injection through FromSqlRaw interpolation", lessons, StringComparison.Ordinal);
+        Assert.Contains("Owasp", lessons, StringComparison.Ordinal);
+        var suggestions = await client.GetStringAsync("/memory?tab=suggestions");
+        Assert.Contains(".claude/rules/sql-efcore.md", suggestions, StringComparison.Ordinal);
+        Assert.Contains("Accept", suggestions, StringComparison.Ordinal);
+        var detail = await client.GetStringAsync($"/runs/{runId}");
+        Assert.Contains("Memory (", detail, StringComparison.Ordinal);
+        Assert.Contains("06_curated_memory.json", detail, StringComparison.Ordinal);
+
+        // The same ticket again: pre-flight recall finds the approved run and flags a potential duplicate.
+        var again = await engine.StartRunAsync("FEAT-903", "smoke-test");
+        await engine.ExecuteAsync(again);
+        await WaitForStageAsync(again, WorkflowStage.AwaitingPlanApproval);
+        var rerun = await client.GetStringAsync($"/runs/{again}");
+        var notes = (await _factory.Services.GetRequiredService<WorkflowQueries>().GetRunAsync(again))!.Steps
+            .Where(s => s.Actor == "memory").Select(s => s.Message).ToList();
+        Assert.True(rerun.Contains("Potential duplicate", StringComparison.Ordinal), string.Join(" | ", notes));
+    }
+
+    [Fact]
     public async Task UnknownRun_ShowsANotFoundMessage()
     {
         using var client = _factory.CreateClient();
@@ -171,6 +232,25 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
         Assert.Fail($"Run {runId} never reached {stage}.");
     }
 
+    private async Task<MemoryCuration> WaitForCurationAsync(Guid runId)
+    {
+        var dbFactory = _factory.Services.GetRequiredService<IDbContextFactory<FactoryDbContext>>();
+        for (var i = 0; i < 200; i++)
+        {
+            await using var db = await dbFactory.CreateDbContextAsync();
+            var curation = await db.MemoryCurations.AsNoTracking().FirstOrDefaultAsync(c => c.RunId == runId);
+            if (curation is { Status: CurationStatus.Succeeded or CurationStatus.Failed })
+            {
+                return curation;
+            }
+
+            await Task.Delay(50);
+        }
+
+        Assert.Fail($"Run {runId} was never curated.");
+        return null!;
+    }
+
     public sealed class DashboardFactory : WebApplicationFactory<Program>
     {
         private readonly TempDirectory _root = new();
@@ -184,6 +264,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
             var feature = File.ReadAllText(RepoPaths.SampleBacklog("FEAT-001.md"));
             File.WriteAllText(_root.Combine("backlog", "FEAT-901.md"), feature.Replace("FEAT-001", "FEAT-901", StringComparison.Ordinal));
             File.WriteAllText(_root.Combine("backlog", "FEAT-902.md"), feature.Replace("FEAT-001", "FEAT-902", StringComparison.Ordinal));
+            File.WriteAllText(_root.Combine("backlog", "FEAT-903.md"), feature.Replace("FEAT-001", "FEAT-903", StringComparison.Ordinal));
         }
 
         public string RepositoryRoot => _root.Path;
@@ -196,6 +277,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
             builder.UseSetting("Factory:ApplyMigrationsOnStartup", "false");
             builder.UseSetting("Factory:Claude:Mode", "Simulated");
             builder.UseSetting("Factory:Claude:SimulatedDelayMilliseconds", "0");
+            builder.UseSetting("Factory:Memory:Store", "InMemory");
 
             builder.ConfigureTestServices(services =>
             {

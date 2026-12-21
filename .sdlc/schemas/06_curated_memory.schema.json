@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enterprise-factory:schemas:06_curated_memory",
+  "title": "CuratedMemoryRecord",
+  "description": "06_curated_memory.json - the Memory Curator Agent's output after a human approves (or rejects) a PR. Approved records are indexed into factory_completed_runs and factory_lessons_learned; rejected records only add lessons. ruleSuggestions are stored for human review and are never written to CLAUDE.md or .claude/rules/ automatically.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "runId", "itemId", "outcome", "title", "summary", "rationale",
+    "modifiedFiles", "architecturePatterns", "stackTags", "lessonsLearned", "ruleSuggestions"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0" },
+    "runId": { "type": "string", "format": "uuid" },
+    "itemId": { "type": "string" },
+    "outcome": { "type": "string", "enum": ["Approved", "Rejected"], "description": "The human PR decision this record curates." },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 1200, "description": "Concise, searchable summary of what was built (or attempted)." },
+    "rationale": { "type": "string", "maxLength": 1200, "description": "Why: the business reason and the key design decisions." },
+    "modifiedFiles": { "type": "array", "maxItems": 100, "items": { "type": "string" }, "description": "Paths relative to workspace/." },
+    "architecturePatterns": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 200 } },
+    "stackTags": { "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": ["Blazor", "SQL", "SSRS", "PowerBI"] } },
+    "lessonsLearned": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/lesson" } },
+    "ruleSuggestions": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/ruleSuggestion" } }
+  },
+  "$defs": {
+    "lesson": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "title", "problem", "resolution", "recurring", "ruleIds"],
+      "properties": {
+        "category": { "type": "string", "enum": ["HumanFeedback", "Owasp", "Accessibility", "Sql", "Codebase", "Build", "Qa"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "problem": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "resolution": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "recurring": { "type": "boolean", "description": "True when the same cause came back in more than one rework cycle or run." },
+        "ruleIds": { "type": "array", "items": { "type": "string" }, "description": "e.g. OWASP-A03, WCAG-4.1.2, EFCORE-N+1." }
+      }
+    },
+    "ruleSuggestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targetFile", "bullet", "rationale"],
+      "properties": {
+        "targetFile": { "type": "string", "pattern": "^(CLAUDE\\.md|\\.claude/rules/[a-z0-9][a-z0-9-]*\\.md)$" },
+        "bullet": { "type": "string", "minLength": 1, "maxLength": 400, "description": "Bullet text without the leading '- '." },
+        "rationale": { "type": "string", "minLength": 1, "maxLength": 600 }
+      }
+    }
+  }
+}
