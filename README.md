@@ -299,8 +299,9 @@ dotnet run --project src\Factory.Dashboard
 # open http://localhost:5002
 ```
 
-4. **Projects** page → **Register a project**: enter `C:\src\sample-sales`, click **Read GitHub remote and default branch
-   from git**, give it a name, and save. The folder must be the root of a git repository and must not be inside (or
+4. **Projects** page → **Register a project**: enter `C:\src\sample-sales`, click **Read GitHub remote, default branch
+   and database from the clone**, check the **Database** (see [Database rules per project](#database-rules-per-project)),
+   give it a name, and save. The folder must be the root of a git repository and must not be inside (or
    contain) the factory folder or another registered project.
 5. On the project's page, **Install factory files**. This copies `CLAUDE.md`, `.claude/agents/*.md`, `.claude/rules/*.md`,
    `.sdlc/schemas/*.json` and `backlog/README.md`, adds `.sdlc/runs/` to `.gitignore`, creates a `PROJECT.md` stub for your
@@ -329,6 +330,36 @@ dotnet run --project src\Factory.Dashboard
   project**, **New in the factory**, **Project has its own file** or **No longer in the factory**.
 - **Upgrade selected** updates only the files you tick. Files changed locally are skipped unless you switch on
   **Overwrite local changes**. Upgrades write to the working tree only: review the diff and commit it in the project.
+- A ticked file marked **No longer in the factory** or **Not for this database** is deleted if it is exactly what the
+  factory installed, and only untracked (left in place) if the project edited it.
+
+### Database rules per project
+
+Projects can use SQL Server, PostgreSQL, both or no database. The database rules are split so each project gets only
+the ones that apply:
+
+| File | Installed for | Covers |
+| --- | --- | --- |
+| `.claude/rules/data-access.md` | any database | parameterised queries, least privilege, no destructive DDL, idempotent numbered scripts, UTC and money columns, EF Core migrations |
+| `.claude/rules/sqlserver.md` | SQL Server | `UseSqlServer`, `sp_executesql` + `QUOTENAME`, `IF OBJECT_ID`/`COL_LENGTH` guards, `CREATE OR ALTER`, `DATETIME2`, `DECIMAL(18,2)`, `PK_`/`FK_`/`DF_` names |
+| `.claude/rules/postgres.md` | PostgreSQL | `UseNpgsql`, `EXECUTE format('%I') USING`, `IF NOT EXISTS` / `CREATE OR REPLACE` / `DO` blocks, `CREATE INDEX CONCURRENTLY` outside transactions, `NOT VALID` constraints, `timestamptz` with UTC `DateTime`, `numeric(18,2)`, identity columns, `jsonb`, snake_case names |
+
+- A rule file says which engines it is for with a `database:` line in its frontmatter (`sqlserver`, `postgres` or `any`).
+  Files without one (agents, `blazor.md`, `bi-reporting.md`, `CLAUDE.md`) go to every project.
+- **Registering** reads the package references of every `*.csproj`, `Directory.Packages.props` and `Directory.Build.props`
+  in the clone: `Microsoft.EntityFrameworkCore.SqlServer`, `Microsoft.Data.SqlClient` or `System.Data.SqlClient` mean SQL
+  Server; `Npgsql.EntityFrameworkCore.PostgreSQL` or `Npgsql` mean PostgreSQL. You can override the suggestion in the
+  form. With no choice and nothing detected, the project gets the SQL Server rules (the factory's default stack).
+- The choice is stored on the project (`factory.Projects.Databases`) and in `.factory/manifest.json` (`"databases"`,
+  manifest version 2). Install and upgrade follow the project's setting.
+- **Changing the database** in the project's **Settings** changes nothing on disk. The **Agents and files** tab then shows
+  the new engine's rules as not installed and the old engine's rules as **Not for this database**; **Select available
+  updates** and **Upgrade selected** swaps them.
+- Projects installed before this change have the combined `sql-efcore.md`. They are treated as SQL Server projects: the
+  page shows `sql-efcore.md` as **No longer in the factory** and `data-access.md` and `sqlserver.md` as not installed.
+  Upgrade all three to switch to the split rules.
+- The agents and the `CLAUDE.md` template are database-neutral (version 1.1.0) and follow whichever engine rules are
+  installed. The factory's own run store stays on SQL Server; this only concerns the projects the factory builds.
 
 ### What every run records
 
@@ -363,7 +394,8 @@ written before Step 4 has no project: its lessons count as shared, its completed
 
 The `AddProjectsAndAgentVersions` migration adds `factory.Projects` and nullable columns to the run and step-log tables;
 nothing is dropped. Runs from before Step 4 have no project and keep reading their artifacts from the factory's own
-`.sdlc/runs/`. New runs always need a registered project.
+`.sdlc/runs/`. New runs always need a registered project. `AddProjectDatabases` adds `factory.Projects.Databases`
+(default 1, SQL Server, for existing projects).
 
 ## Configuration (`Factory` section)
 
@@ -416,5 +448,5 @@ Agents only ever see `BacklogItem` and the JSON artifacts. To move off Markdown,
 
 See `CLAUDE.md`: no destructive DDL (`DROP`, `TRUNCATE`, unfiltered `DELETE`), idempotent migrations only,
 strict JSON Schema adherence, parameterised data access, and backlog text treated as data rather than
-instructions. Scoped rules in `.claude/rules/` cover MudBlazor breakpoints and WCAG 2.1 AA, OWASP-safe SQL and
-T-SQL, and SSRS `.rdl` / Power BI `.pbip` + TMDL.
+instructions. Scoped rules in `.claude/rules/` cover MudBlazor breakpoints and WCAG 2.1 AA, OWASP-safe data access for
+SQL Server (T-SQL) and PostgreSQL, and SSRS `.rdl` / Power BI `.pbip` + TMDL.

@@ -1,7 +1,7 @@
 ---
 name: reviewer-security
-version: 1.0.0
-description: Read-only security reviewer for one commit, strictly against the OWASP Top 10 rules the factory enforces - A01 broken access control ([Authorize] policies, tenant row filtering), A02 hard-coded secrets, A03 injection (FromSqlRaw interpolation, T-SQL dynamic EXEC, Blazor MarkupString XSS), A05 destructive DDL, A09 sensitive data in logs. Runs in parallel with the other reviewers and outputs 05_review.json for the Security category.
+version: 1.1.0
+description: Read-only security reviewer for one commit, strictly against the OWASP Top 10 rules the factory enforces - A01 broken access control ([Authorize] policies, tenant row filtering), A02 hard-coded secrets, A03 injection (FromSqlRaw interpolation, dynamic SQL in T-SQL or PL/pgSQL, Blazor MarkupString XSS), A05 destructive DDL, A09 sensitive data in logs. Runs in parallel with the other reviewers and outputs 05_review.json for the Security category.
 tools: Read, Glob, Grep, Bash
 model: inherit
 ---
@@ -29,8 +29,9 @@ You never change files and you never run the application or call external servic
      credentials, API keys, tokens or certificates in code, `appsettings*.json`, `.rdl`/`.pbip` data sources or
      test files. Secrets belong in user-secrets or environment variables.
    - **A03 Injection** (`OWASP-A03`): `FromSqlRaw`/`ExecuteSqlRaw` with `$"..."`, `+` or `string.Format`;
-     `SqlCommand` text built from input; T-SQL `EXEC(@sql)`/`EXECUTE (...)` or `sp_executesql` with concatenated
-     input instead of typed parameters and `QUOTENAME`; SSRS dataset commands built by expressions; Blazor
+     `SqlCommand`/`NpgsqlCommand` text built from input; T-SQL `EXEC(@sql)`/`EXECUTE (...)` or `sp_executesql` with
+     concatenated input instead of typed parameters and `QUOTENAME`; PL/pgSQL `EXECUTE` with `||` or `format('%s')`
+     over input instead of `%I` for identifiers and `USING` for values; SSRS dataset commands built by expressions; Blazor
      `@((MarkupString)...)` or `MarkupString` over any value that is not a compile-time constant (XSS); JS interop
      `eval`/`innerHTML` with user data.
    - **A05 Security misconfiguration: destructive DDL** (`OWASP-A05`): `DROP TABLE|COLUMN|DATABASE|SCHEMA`,

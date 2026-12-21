@@ -19,6 +19,9 @@ public sealed record ProjectRegistration
     public bool IncludeSharedLessons { get; init; } = true;
     public string? BuildCommands { get; init; }
     public string? QaAppProject { get; init; }
+
+    /// <summary>The project's database engines. Null when registering: detected from the package references.</summary>
+    public ProjectDatabases? Databases { get; init; }
 }
 
 /// <summary>What git says about a folder: whether it is a repository, its GitHub remote and default branch.</summary>
@@ -68,9 +71,17 @@ public sealed class ProjectRegistry(
         ArgumentNullException.ThrowIfNull(registration);
         var normalized = await ValidateAsync(registration, null, cancellationToken).ConfigureAwait(false);
         var now = _time.GetUtcNow().UtcDateTime;
+        var databases = normalized.Databases;
+        if (databases is null)
+        {
+            var detected = await DatabaseDetector.DetectAsync(normalized.LocalPath, cancellationToken).ConfigureAwait(false);
+            databases = detected.Found ? detected.Databases : ProjectDatabasesText.Default;
+        }
+
         var project = new FactoryProject
         {
             Id = Guid.NewGuid(),
+            Databases = databases.Value,
             Key = normalized.Key!,
             Name = normalized.Name,
             LocalPath = normalized.LocalPath,
@@ -96,6 +107,7 @@ public sealed class ProjectRegistry(
         project.Name = normalized.Name;
         project.Key = normalized.Key!;
         project.LocalPath = normalized.LocalPath;
+        project.Databases = normalized.Databases ?? project.Databases;
         Apply(project, normalized);
         project.UpdatedUtc = _time.GetUtcNow().UtcDateTime;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -117,27 +129,36 @@ public sealed class ProjectRegistry(
     public async Task<ProjectAssetReport> InspectAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var project = await GetRequiredAsync(id, cancellationToken).ConfigureAwait(false);
-        return await assets.InspectAsync(project.LocalPath, cancellationToken).ConfigureAwait(false);
+        return await assets.InspectAsync(project.LocalPath, project.Databases, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Copies the factory's agents, rules, CLAUDE.md and schemas into the project and writes the manifest.</summary>
+    /// <summary>
+    /// Copies the factory's agents, rules, CLAUDE.md and schemas into the project and writes the manifest. Only the
+    /// database rules for <see cref="FactoryProject.Databases"/> are installed.
+    /// </summary>
     public async Task<AssetOperationResult> InstallAsync(Guid id, bool overwriteConflicts, CancellationToken cancellationToken = default)
     {
         var project = await GetRequiredAsync(id, cancellationToken).ConfigureAwait(false);
-        var result = await assets.InstallAsync(project.LocalPath, project.Key, overwriteConflicts, cancellationToken).ConfigureAwait(false);
+        var result = await assets.InstallAsync(project.LocalPath, project.Key, project.Databases, overwriteConflicts, cancellationToken).ConfigureAwait(false);
         await RecordInstallAsync(id, result.Manifest, cancellationToken).ConfigureAwait(false);
         return result;
     }
 
-    /// <summary>Upgrades only the chosen files.</summary>
+    /// <summary>Upgrades only the chosen files, for the project's current database choice.</summary>
     public async Task<AssetOperationResult> UpgradeAsync(Guid id, IReadOnlyCollection<string> paths, bool overwriteLocalChanges,
         CancellationToken cancellationToken = default)
     {
         var project = await GetRequiredAsync(id, cancellationToken).ConfigureAwait(false);
-        var result = await assets.UpgradeAsync(project.LocalPath, paths, overwriteLocalChanges, cancellationToken).ConfigureAwait(false);
+        var result = await assets.UpgradeAsync(project.LocalPath, paths, project.Databases, overwriteLocalChanges, cancellationToken).ConfigureAwait(false);
         await RecordInstallAsync(id, result.Manifest, cancellationToken).ConfigureAwait(false);
         return result;
     }
+
+    /// <summary>Suggests the project's database engines from the package references in a local clone (reads files only).</summary>
+    public Task<DatabaseDetection> DetectDatabasesAsync(string localPath, CancellationToken cancellationToken = default) =>
+        string.IsNullOrWhiteSpace(localPath) || !Path.IsPathFullyQualified(localPath.Trim())
+            ? Task.FromResult(new DatabaseDetection(ProjectDatabases.None, []))
+            : DatabaseDetector.DetectAsync(ProjectPaths.Normalize(localPath), cancellationToken);
 
     /// <summary>Reads the GitHub remote and default branch of a local clone with git (no network).</summary>
     public async Task<GitRepositoryInfo> DetectGitAsync(string localPath, string remoteName = "origin", CancellationToken cancellationToken = default)
@@ -229,6 +250,11 @@ public sealed class ProjectRegistry(
         if (clash is not null)
         {
             throw new ProjectValidationException($"'{path}' overlaps the folder of project '{clash.Name}' ({clash.LocalPath}). Each project needs its own repository.");
+        }
+
+        if (registration.Databases is { } chosen && (chosen & ~(ProjectDatabases.SqlServer | ProjectDatabases.Postgres)) != 0)
+        {
+            throw new ProjectValidationException("Choose SQL Server, PostgreSQL, both, or no database.");
         }
 
         return registration with

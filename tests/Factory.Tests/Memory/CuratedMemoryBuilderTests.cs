@@ -37,7 +37,7 @@ public sealed class CuratedMemoryBuilderTests
         Assert.True(owasp.Recurring);
         Assert.Equal(["OWASP-A03"], owasp.RuleIds);
         Assert.Contains(record.LessonsLearned, l => l.Category == LessonCategory.Build);
-        Assert.Equal(".claude/rules/sql-efcore.md", Assert.Single(record.RuleSuggestions).TargetFile);
+        Assert.Equal(".claude/rules/data-access.md", Assert.Single(record.RuleSuggestions).TargetFile);
         Assert.Equal(["SampleApp/Components/Pages/Sales.razor"], record.ModifiedFiles);
         Assert.Equal([StackLayer.Blazor, StackLayer.Sql], record.StackTags);
     }

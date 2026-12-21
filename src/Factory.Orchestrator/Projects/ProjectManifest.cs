@@ -10,7 +10,8 @@ namespace Factory.Orchestrator.Projects;
 /// </summary>
 public sealed record ProjectManifest
 {
-    public const int CurrentManifestVersion = 1;
+    /// <summary>2 added <see cref="Databases"/>. Version 1 manifests still read; they install the default (SQL Server) rules.</summary>
+    public const int CurrentManifestVersion = 2;
 
     public int ManifestVersion { get; init; } = CurrentManifestVersion;
 
@@ -18,6 +19,12 @@ public sealed record ProjectManifest
     public required string FactoryVersion { get; init; }
 
     public string? ProjectKey { get; init; }
+
+    /// <summary>
+    /// The project's database engines when the files were last installed or upgraded: which engine-specific rules are
+    /// installed. Null in manifests written before the factory knew about databases.
+    /// </summary>
+    public ProjectDatabases? Databases { get; init; }
 
     public required DateTime InstalledUtc { get; init; }
 

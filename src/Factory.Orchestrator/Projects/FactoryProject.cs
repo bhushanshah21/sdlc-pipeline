@@ -41,6 +41,12 @@ public sealed class FactoryProject
     /// <summary>App project the QA agent starts (relative to the repository root). Empty uses Factory:QaAudit:AppProject.</summary>
     public string? QaAppProject { get; set; }
 
+    /// <summary>
+    /// Database engines the project uses: which engine-specific rules (SQL Server, PostgreSQL) the factory installs.
+    /// Suggested from the package references at registration; existing projects default to SQL Server.
+    /// </summary>
+    public ProjectDatabases Databases { get; set; } = ProjectDatabasesText.Default;
+
     /// <summary>Factory version that last installed or upgraded the copied files (from .factory/manifest.json).</summary>
     public string? InstalledFactoryVersion { get; set; }
 

@@ -2,8 +2,16 @@ using Factory.Orchestrator.Configuration;
 
 namespace Factory.Orchestrator.Projects;
 
-/// <summary>A master copy in the factory that is installed into projects.</summary>
-public sealed record MasterAsset(string RelativePath, string SourcePath, AssetKind Kind, string? Name, string? Version, string Sha256);
+/// <summary>
+/// A master copy in the factory that is installed into projects. <see cref="Databases"/> is the database engines a rule
+/// is for (from its <c>database:</c> frontmatter); null means every project gets it.
+/// </summary>
+public sealed record MasterAsset(string RelativePath, string SourcePath, AssetKind Kind, string? Name, string? Version, string Sha256,
+    ProjectDatabases? Databases = null)
+{
+    /// <summary>Whether a project using <paramref name="selection"/> gets this file.</summary>
+    public bool AppliesTo(ProjectDatabases selection) => Databases is not { } required || (required & selection) != 0;
+}
 
 /// <summary>
 /// The master copies: everything under templates/project/ (CLAUDE.md, .claude/agents, .claude/rules, backlog/README.md)
@@ -52,6 +60,16 @@ public sealed class FactoryAssetCatalog(string templatesDirectory, string schema
         var text = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
         var kind = AssetFile.KindOf(relative);
         var name = kind == AssetKind.Agent ? AssetFile.ReadName(text) ?? Path.GetFileNameWithoutExtension(file) : null;
-        return new MasterAsset(relative, file, kind, name, AssetFile.ReadVersion(text), AssetFile.Hash(text));
+        ProjectDatabases? databases;
+        try
+        {
+            databases = AssetFile.ReadDatabases(text);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidDataException($"{relative}: {ex.Message}", ex);
+        }
+
+        return new MasterAsset(relative, file, kind, name, AssetFile.ReadVersion(text), AssetFile.Hash(text), databases);
     }
 }

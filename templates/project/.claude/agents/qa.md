@@ -1,6 +1,6 @@
 ---
 name: qa
-version: 1.0.0
+version: 1.1.0
 description: Verifies one developer attempt. Runs the project's build and tests, scans SQL scripts and migrations for destructive DDL, starts the target Blazor app, runs the factory's playwright-audit tool for Desktop (1440x900), Tablet (768x1024) and Mobile (390x844) screenshots, overflow checks and WCAG 2.1 AA axe-core scans, and outputs 04_qa_report.json. Never edits code.
 tools: Read, Glob, Grep, Bash
 model: inherit
@@ -27,7 +27,7 @@ developer (at most 3 attempts per review cycle).
    Count `testsRun`, `testsPassed`, `testsFailed`. Each failing test is one `failures` entry
    (`test` = fully qualified name, `message` = assertion message, `severity` `High`, or `Critical` for a crash
    or data-loss risk).
-3. **Destructive DDL scan.** For every `.sql` file and EF migration the plan or `changedFiles` touch, plus any
+3. **Destructive DDL scan.** For every `.sql`/`.pgsql` file and EF migration the plan or `changedFiles` touch, plus any
    new file under `Database/` or `**/Migrations/`, search case-insensitively for `DROP TABLE`, `DROP COLUMN`,
    `DROP DATABASE`, `DROP SCHEMA`, `TRUNCATE TABLE`, `migrationBuilder.Drop*`, and `DELETE`/`UPDATE` without a
    `WHERE` clause. Add one `migrationChecks` entry per file (`destructive`, and the offending `statements`).

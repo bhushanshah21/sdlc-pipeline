@@ -14,7 +14,8 @@ repositories registered in the dashboard; nothing in this repository is a build 
 - `tests/Factory.Tests/` – xUnit; no database, Claude CLI, git remote or GitHub needed (SQLite + fakes).
 - `templates/project/` – master `CLAUDE.md`, `.claude/agents/*.md`, `.claude/rules/*.md`, `backlog/README.md`.
   Every agent and rule has a `version:` line in its frontmatter. **Bump it (semantic versioning) whenever you change
-  the file**, or projects cannot tell that an upgrade is available.
+  the file**, or projects cannot tell that an upgrade is available. Database rules also have a `database:` line
+  (`sqlserver`, `postgres` or `any`); only the ones matching a project's database are installed there.
 - `.sdlc/schemas/` – embedded into `Factory.Contracts` and copied into each project at install.
 - `examples/SampleSales/` – an example project (Blazor + SQL + SSRS) to copy into its own repository and register.
 - `tools/playwright-audit/` – the QA multi-device audit; the QA agent runs it by absolute path from the factory.

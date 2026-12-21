@@ -17,6 +17,29 @@ public sealed class ProjectFormModel
     public string? BuildCommands { get; set; }
     public string? QaAppProject { get; set; }
 
+    /// <summary>One of the <see cref="DatabaseChoices"/> keys. <see cref="Detect"/> asks the registry to read the package references.</summary>
+    public string DatabaseChoice { get; set; } = Detect;
+
+    public const string Detect = "detect";
+
+    /// <summary>The options of the database select, in display order.</summary>
+    public static IReadOnlyList<(string Key, string Label)> DatabaseChoices { get; } =
+    [
+        (Detect, "Detect from package references"),
+        (ChoiceKey(ProjectDatabases.SqlServer), ProjectDatabasesText.Describe(ProjectDatabases.SqlServer)),
+        (ChoiceKey(ProjectDatabases.Postgres), ProjectDatabasesText.Describe(ProjectDatabases.Postgres)),
+        (ChoiceKey(ProjectDatabases.SqlServer | ProjectDatabases.Postgres), ProjectDatabasesText.Describe(ProjectDatabases.SqlServer | ProjectDatabases.Postgres)),
+        (ChoiceKey(ProjectDatabases.None), ProjectDatabasesText.Describe(ProjectDatabases.None)),
+    ];
+
+    public static string ChoiceKey(ProjectDatabases databases) => ((int)databases).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The chosen databases, or null for <see cref="Detect"/>.</summary>
+    public ProjectDatabases? Databases =>
+        int.TryParse(DatabaseChoice, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value)
+            ? (ProjectDatabases)value
+            : null;
+
     public static ProjectFormModel From(FactoryProject project)
     {
         ArgumentNullException.ThrowIfNull(project);
@@ -33,6 +56,7 @@ public sealed class ProjectFormModel
             IncludeSharedLessons = project.IncludeSharedLessons,
             BuildCommands = project.BuildCommands,
             QaAppProject = project.QaAppProject,
+            DatabaseChoice = ChoiceKey(project.Databases),
         };
     }
 
@@ -49,5 +73,6 @@ public sealed class ProjectFormModel
         IncludeSharedLessons = IncludeSharedLessons,
         BuildCommands = BuildCommands,
         QaAppProject = QaAppProject,
+        Databases = Databases,
     };
 }

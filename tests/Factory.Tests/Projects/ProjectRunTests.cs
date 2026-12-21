@@ -31,12 +31,13 @@ public sealed class ProjectRunTests : IDisposable
         Assert.Equal(8, versions.Agents.Count);
         Assert.All(versions.Agents, a =>
         {
-            Assert.Equal("1.0.0", a.Version);
+            Assert.Equal(TestProjects.AgentVersion(a.Name), a.Version);
             Assert.True(a.Tracked);
             Assert.False(a.ChangedLocally);
             Assert.Equal(64, a.Sha256.Length);
         });
-        Assert.Contains("agents: curator 1.0.0, developer 1.0.0", run.Steps[0].Message, StringComparison.Ordinal);
+        Assert.Contains($"agents: curator {TestProjects.AgentVersion("curator")}, developer {TestProjects.AgentVersion("developer")}", run.Steps[0].Message,
+            StringComparison.Ordinal);
 
         // The run's own copy lives in the project's (git-ignored) run folder, never in the factory.
         var file = Path.Combine(_h.ProjectRoot, ".sdlc", "runs", id.ToString("D"), WorkflowEngine.RunVersionsFileName);
@@ -49,7 +50,9 @@ public sealed class ProjectRunTests : IDisposable
     {
         var project = await _h.RegisterAndInstallAsync();
         var intakeFile = Path.Combine(_h.ProjectRoot, ".claude", "agents", "intake.md");
-        await File.WriteAllTextAsync(intakeFile, (await File.ReadAllTextAsync(intakeFile)).Replace("version: 1.0.0", "version: 1.0.0-local", StringComparison.Ordinal));
+        var intakeVersion = TestProjects.AgentVersion("intake");
+        await File.WriteAllTextAsync(intakeFile,
+            (await File.ReadAllTextAsync(intakeFile)).Replace($"version: {intakeVersion}", $"version: {intakeVersion}-local", StringComparison.Ordinal));
 
         var id = await _h.Engine.StartRunAsync(project.Id, "FEAT-001", "tester");
         await _h.Engine.ExecuteAsync(id);
@@ -57,13 +60,13 @@ public sealed class ProjectRunTests : IDisposable
 
         var intake = FactoryJson.Deserialize<RunVersionSnapshot>(run.AgentVersionsJson!).Agents.Single(a => a.Name == "intake");
         Assert.True(intake.ChangedLocally);
-        Assert.Equal("1.0.0-local", intake.Version);
-        Assert.Equal("1.0.0", intake.InstalledVersion);
+        Assert.Equal($"{intakeVersion}-local", intake.Version);
+        Assert.Equal(intakeVersion, intake.InstalledVersion);
         var step = run.Steps.Single(s => s.AgentName == AgentCatalog.Intake);
-        Assert.Equal("1.0.0-local", step.AgentVersion);
+        Assert.Equal($"{intakeVersion}-local", step.AgentVersion);
         Assert.Equal(AssetFile.Hash(await File.ReadAllTextAsync(intakeFile)), step.AgentSha256);
         var planner = run.Steps.Single(s => s.AgentName == AgentCatalog.Planner);
-        Assert.Equal("1.0.0", planner.AgentVersion);
+        Assert.Equal(TestProjects.AgentVersion("planner"), planner.AgentVersion);
     }
 
     [Fact]

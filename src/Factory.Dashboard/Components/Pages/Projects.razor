@@ -26,6 +26,7 @@
                     <MudTh>Name</MudTh>
                     <MudTh>Local clone</MudTh>
                     <MudTh>GitHub</MudTh>
+                    <MudTh>Database</MudTh>
                     <MudTh>Agents</MudTh>
                     <MudTh><span class="sr-only">Actions</span></MudTh>
                 </HeaderContent>
@@ -33,6 +34,7 @@
                     <MudTd DataLabel="Name"><strong>@context.Name</strong><br /><MudText Typo="Typo.caption">@context.Key</MudText></MudTd>
                     <MudTd DataLabel="Local clone"><code>@context.LocalPath</code></MudTd>
                     <MudTd DataLabel="GitHub">@(context.GitHubRepository ?? "not set")</MudTd>
+                    <MudTd DataLabel="Database">@ProjectDatabasesText.Describe(context.Databases)</MudTd>
                     <MudTd DataLabel="Agents">
                         @if (context.InstalledFactoryVersion is null)
                         {
@@ -59,7 +61,7 @@
         <MudPaper Class="pa-4" Elevation="1">
             <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Register a project</MudText>
             <MudText Typo="Typo.body2" Class="mb-3">The folder must be the root of a git repository outside the factory folder.</MudText>
-            <ProjectForm Model="_model" Busy="_busy" SubmitText="Register project" OnSubmit="RegisterAsync" OnDetect="DetectAsync" />
+            <ProjectForm Model="_model" Busy="_busy" SubmitText="Register project" OnSubmit="RegisterAsync" OnDetect="DetectAsync" AllowDetect="true" />
         </MudPaper>
     </MudItem>
 </MudGrid>
@@ -107,7 +109,14 @@
             _model.Name = Path.GetFileName(Path.TrimEndingDirectorySeparator(_model.LocalPath ?? ""));
         }
 
-        Snackbar.Add(info.GitHubRepository is null ? "Git repository found; no GitHub remote." : $"Found {info.GitHubRepository}.", Severity.Info);
+        var databases = await Registry.DetectDatabasesAsync(_model.LocalPath ?? "");
+        if (databases.Found)
+        {
+            _model.DatabaseChoice = ProjectFormModel.ChoiceKey(databases.Databases);
+        }
+
+        Snackbar.Add((info.GitHubRepository is null ? "Git repository found; no GitHub remote. " : $"Found {info.GitHubRepository}. ") +
+                     (databases.Found ? $"Database: {ProjectDatabasesText.Describe(databases.Databases)}." : "No database package references found."), Severity.Info);
     }
 
     private async Task RegisterAsync()

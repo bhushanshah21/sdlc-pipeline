@@ -30,6 +30,13 @@ internal static class TestProjects
         return project;
     }
 
+    /// <summary>The version the real master copy of <paramref name="relativePath"/> (under templates/project) declares.</summary>
+    public static string TemplateVersion(string relativePath) =>
+        Factory.Orchestrator.Projects.AssetFile.ReadVersion(File.ReadAllText(Path.Combine(RepoPaths.Root, "templates", "project", relativePath)))
+        ?? throw new InvalidOperationException($"{relativePath} declares no version.");
+
+    public static string AgentVersion(string agent) => TemplateVersion($".claude/agents/{agent}.md");
+
     public static void CopyDirectory(string source, string target)
     {
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))

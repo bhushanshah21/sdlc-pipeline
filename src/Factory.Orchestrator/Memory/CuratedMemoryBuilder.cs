@@ -108,7 +108,7 @@ public static class CuratedMemoryBuilder
                 TargetFile = l.Category switch
                 {
                     LessonCategory.Accessibility => ".claude/rules/blazor.md",
-                    _ => ".claude/rules/sql-efcore.md",
+                    _ => ".claude/rules/data-access.md", // shared by every database; the engine files are per project
                 },
                 Bullet = Clip($"{(l.RuleIds.Count > 0 ? $"{l.RuleIds[0]}: " : "")}{l.Resolution}", 400),
                 Rationale = Clip($"A {l.Category} rework was needed for \"{l.Title}\"{(l.Recurring ? " more than once" : "")}; a rule would catch it before review.", 600),

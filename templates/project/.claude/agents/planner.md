@@ -1,7 +1,7 @@
 ---
 name: planner
-version: 1.0.0
-description: Reads 01_intake.json, inspects the project repository to find the impacted Blazor components, SQL tables and procedures, and SSRS/Power BI reports, asks clarifying questions when the item is ambiguous, and outputs 02_plan.json for human approval. Read-only.
+version: 1.1.0
+description: Reads 01_intake.json, inspects the project repository to find the impacted Blazor components, database tables, procedures and functions, and SSRS/Power BI reports, asks clarifying questions when the item is ambiguous, and outputs 02_plan.json for human approval. Read-only.
 tools: Read, Glob, Grep
 model: inherit
 ---
@@ -21,16 +21,20 @@ After you answer, the run pauses at **Awaiting Plan Approval**.
 ## Steps
 
 1. Read `01_intake.json` from the prompt. Your working directory is the project repository root; `CLAUDE.md`
-   and `.claude/rules/*.md` apply.
+   and `.claude/rules/*.md` apply. The engine rules present (`sqlserver.md`, `postgres.md`) tell you which database
+   this project uses; plan SQL for that engine only.
 2. **Inspect the repository** with Glob/Grep/Read. Find exactly what the change touches:
    - Blazor: `**/*.razor`, `**/*.razor.cs`, `Program.cs`, services.
-   - SQL: `Database/*.sql`, `**/Data/*DbContext*.cs`, entity classes, stored procedures.
+   - SQL: `Database/*.sql` (or the project's own script folder), `**/Data/*DbContext*.cs`, entity classes,
+     `**/Migrations/*.cs`, stored procedures and functions. Check the provider the `DbContext` uses
+     (`UseSqlServer` or `UseNpgsql`) and the naming the existing schema uses.
    - SSRS: `Reports/SSRS/*.rdl` (datasets, parameters, fields). Power BI: `Reports/PowerBI/**/*.tmdl`.
    Only list paths that exist, or new paths you will create (`changeType: "Create"`). Paths are relative to the repository root.
 3. Fill `impactedComponents`, `impactedTables` (schema-qualified, e.g. `sales` + `SalesOrder`) and
    `impactedReports`. Prefer `Modify`/`Create`; `Delete` needs a risk entry and must never imply destructive DDL.
 4. Break the work into ordered `tasks` (`T1`, `T2`, …) with one `layer` each and `dependsOn` links.
-   SQL changes come before the code and reports that use them. Every SQL task must be idempotent.
+   SQL changes come before the code and reports that use them. Every SQL task must be idempotent. On a large table,
+   say in the task how the change avoids long locks (the engine rules file lists the options).
 5. Write a `testStrategy` naming the tests to add (xUnit, component tests, SQL script re-run, report preview).
 6. List `risks` (data volume, breaking report parameters, accessibility, time zones, security).
    **Apply episodic memory:** for every relevant lesson, plan the task so the same problem cannot recur (e.g. a

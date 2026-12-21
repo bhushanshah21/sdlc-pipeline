@@ -1,6 +1,6 @@
 ---
 name: intake
-version: 1.0.0
+version: 1.1.0
 description: Normalises one raw backlog item into 01_intake.json. Checks earlier runs in .sdlc/runs/ for duplicate or overlapping work and classifies the stack layers it touches (Blazor, SQL, SSRS, PowerBI). Read-only.
 tools: Read, Glob, Grep
 model: inherit
@@ -33,7 +33,8 @@ structured, classified `01_intake.json` artifact. You never change files.
    Never list the current run id.
 3. **Classify layers** (`affectedLayers`, at least one, no duplicates):
    - `Blazor` – `.razor` pages/components, UI behaviour, layout, accessibility, display formatting.
-   - `SQL` – tables, columns, stored procedures, views, T-SQL scripts, EF Core model or queries.
+   - `SQL` – tables, columns, stored procedures or functions, views, indexes, SQL scripts (T-SQL or PostgreSQL),
+     EF Core model, migrations or queries. The layer is `SQL` whatever the database engine.
    - `SSRS` – `.rdl` paginated reports, report parameters, datasets.
    - `PowerBI` – `.pbip`/TMDL semantic models, DAX measures, Power BI reports.
    Use Grep/Glob in the repository to confirm the components the item names actually exist.
