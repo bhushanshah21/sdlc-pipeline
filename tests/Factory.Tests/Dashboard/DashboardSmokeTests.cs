@@ -204,7 +204,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
         Assert.Contains("SQL injection through FromSqlRaw interpolation", lessons, StringComparison.Ordinal);
         Assert.Contains("Owasp", lessons, StringComparison.Ordinal);
         var suggestions = await client.GetStringAsync("/memory?tab=suggestions");
-        Assert.Contains(".claude/rules/sql-efcore.md", suggestions, StringComparison.Ordinal);
+        Assert.Contains(".claude/rules/data-access.md", suggestions, StringComparison.Ordinal);
         Assert.Contains("Accept", suggestions, StringComparison.Ordinal);
         var detail = await client.GetStringAsync($"/runs/{runId}");
         Assert.Contains("Memory (", detail, StringComparison.Ordinal);
@@ -237,6 +237,14 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
         Assert.Contains("Up to date", detail, StringComparison.Ordinal);
         Assert.Contains("Upgrade selected", detail, StringComparison.Ordinal);
         Assert.Contains(_factory.ProjectRoot, detail, StringComparison.Ordinal);
+
+        // No database packages in the fixture project: the default (SQL Server) rules are the ones installed.
+        Assert.Contains("<td data-label=\"Database\" class=\"mud-table-cell\">SQL Server</td>", list, StringComparison.Ordinal);
+        Assert.Contains("Database: SQL Server", detail, StringComparison.Ordinal);
+        Assert.Contains(".claude/rules/sqlserver.md", detail, StringComparison.Ordinal);
+        Assert.Contains(".claude/rules/data-access.md", detail, StringComparison.Ordinal);
+        Assert.DoesNotContain(".claude/rules/postgres.md", detail, StringComparison.Ordinal);
+        Assert.Contains("database from the clone", list, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -252,7 +260,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
         Assert.Contains("Sample Sales", html, StringComparison.Ordinal);
         Assert.Contains("Versions", html, StringComparison.Ordinal);
         Assert.NotNull(log.AgentVersionsJson);
-        Assert.Contains("reviewer-security 1.0.0", log.Steps[0].Message, StringComparison.Ordinal);
+        Assert.Contains($"reviewer-security {TestProjects.AgentVersion("reviewer-security")}", log.Steps[0].Message, StringComparison.Ordinal);
     }
 
     [Fact]

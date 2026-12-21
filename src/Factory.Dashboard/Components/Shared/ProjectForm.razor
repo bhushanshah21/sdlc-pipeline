@@ -2,7 +2,7 @@
 <MudTextField T="string" @bind-Value="Model.LocalPath" Label="Local clone (full path)" Required="true" Variant="Variant.Outlined" Class="mb-3"
               HelperText="@(@"e.g. C:\src\sample-sales")" />
 <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.Search" Class="mb-3" Disabled="Busy" OnClick="OnDetect">
-    Read GitHub remote and default branch from git
+    Read GitHub remote, default branch and database from the clone
 </MudButton>
 <MudTextField T="string" @bind-Value="Model.Name" Label="Name" Required="true" Variant="Variant.Outlined" MaxLength="128" Class="mb-3" />
 <MudTextField T="string" @bind-Value="Model.Key" Label="Key (optional)" Variant="Variant.Outlined" Class="mb-3"
@@ -13,6 +13,13 @@
     <MudTextField T="string" @bind-Value="Model.GitRemoteName" Label="Git remote" Variant="Variant.Outlined" Class="mb-3" />
     <MudTextField T="string" @bind-Value="Model.DefaultBranch" Label="Default branch" Variant="Variant.Outlined" Class="mb-3" />
 </MudStack>
+<MudSelect T="string" @bind-Value="Model.DatabaseChoice" Label="Database" Variant="Variant.Outlined" Class="mb-3"
+           HelperText="Decides which database rules are installed: data-access.md plus sqlserver.md and/or postgres.md.">
+    @foreach (var (key, label) in ProjectFormModel.DatabaseChoices.Where(c => AllowDetect || c.Key != ProjectFormModel.Detect))
+    {
+        <MudSelectItem T="string" Value="@key">@label</MudSelectItem>
+    }
+</MudSelect>
 <MudTextField T="string" @bind-Value="Model.BuildCommands" Label="Build and test commands (one per line, optional)" Lines="2" Variant="Variant.Outlined"
               Class="mb-3" HelperText="Default: dotnet build --nologo, then dotnet test --nologo --no-build." />
 <MudTextField T="string" @bind-Value="Model.QaAppProject" Label="App project for the QA audit (optional)" Variant="Variant.Outlined" Class="mb-3"
@@ -27,6 +34,9 @@
     [Parameter, EditorRequired] public ProjectFormModel Model { get; set; } = new();
 
     [Parameter] public bool Busy { get; set; }
+
+    /// <summary>Offer "Detect from package references" (registration only; an edit keeps an explicit choice).</summary>
+    [Parameter] public bool AllowDetect { get; set; }
 
     [Parameter] public string SubmitText { get; set; } = "Save";
 

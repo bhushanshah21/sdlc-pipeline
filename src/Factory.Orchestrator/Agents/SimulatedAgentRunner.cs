@@ -204,7 +204,7 @@ public static class SampleArtifacts
         [
             new RuleSuggestion
             {
-                TargetFile = ".claude/rules/sql-efcore.md",
+                TargetFile = ".claude/rules/data-access.md",
                 Bullet = "Filters from UI inputs go through LINQ or FromSql interpolation, never FromSqlRaw with $\"...\".",
                 Rationale = "A Critical OWASP-A03 finding cost a review cycle on this run.",
             },

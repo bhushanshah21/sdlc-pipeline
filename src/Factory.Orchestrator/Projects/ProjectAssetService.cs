@@ -24,8 +24,14 @@ public enum AssetStatus
     /// <summary>The project has a file at this path that the factory did not install and that differs from the master copy.</summary>
     Conflict,
 
-    /// <summary>In the manifest, but the factory no longer ships it. Left in place.</summary>
+    /// <summary>In the manifest, but the factory no longer ships it. Upgrading it removes it if unchanged.</summary>
     RemovedFromFactory,
+
+    /// <summary>
+    /// In the manifest, but it is for a database the project no longer uses (e.g. the SQL Server rules after the project
+    /// switched to PostgreSQL). Upgrading it removes it if unchanged.
+    /// </summary>
+    NotSelected,
 }
 
 public sealed record ProjectAssetState
@@ -52,9 +58,14 @@ public sealed record ProjectAssetState
         or AssetStatus.ChangedLocally or AssetStatus.ChangedLocallyAndUpdateAvailable or AssetStatus.Conflict;
 
     public bool IsLocalChange => Status is AssetStatus.ChangedLocally or AssetStatus.ChangedLocallyAndUpdateAvailable or AssetStatus.Conflict;
+
+    /// <summary>A file the project should no longer have: upgrading it removes it (or stops tracking it if edited).</summary>
+    public bool IsRetired => Status is AssetStatus.RemovedFromFactory or AssetStatus.NotSelected;
 }
 
-public sealed record ProjectAssetReport(string ProjectRoot, ProjectManifest? Manifest, IReadOnlyList<ProjectAssetState> Assets)
+/// <param name="Databases">The database engines the report was computed for (decides which rules apply).</param>
+public sealed record ProjectAssetReport(string ProjectRoot, ProjectManifest? Manifest, IReadOnlyList<ProjectAssetState> Assets,
+    ProjectDatabases Databases = ProjectDatabasesText.Default)
 {
     public bool IsInstalled => Manifest is not null;
 
@@ -64,6 +75,12 @@ public sealed record ProjectAssetReport(string ProjectRoot, ProjectManifest? Man
         or AssetStatus.NotInstalled or AssetStatus.Missing);
 
     public int LocalChanges => Assets.Count(a => a.Status is AssetStatus.ChangedLocally or AssetStatus.ChangedLocallyAndUpdateAvailable);
+
+    /// <summary>Installed files the project should no longer have (retired by the factory, or for another database).</summary>
+    public int Retired => Assets.Count(a => a.IsRetired);
+
+    /// <summary>True when the manifest was written for other databases than <see cref="Databases"/>.</summary>
+    public bool DatabasesChanged => Manifest is not null && (Manifest.Databases ?? ProjectDatabasesText.Default) != Databases;
 }
 
 public enum AssetAction
@@ -74,6 +91,9 @@ public enum AssetAction
     Skipped,
     Untracked,
     Unchanged,
+
+    /// <summary>Deleted from the project: the factory installed it, nobody changed it, and it no longer applies.</summary>
+    Removed,
 }
 
 public sealed record AssetChange(string Path, AssetAction Action, string? Reason = null);
@@ -81,6 +101,7 @@ public sealed record AssetChange(string Path, AssetAction Action, string? Reason
 public sealed record AssetOperationResult(ProjectManifest Manifest, IReadOnlyList<AssetChange> Changes)
 {
     public int Written => Changes.Count(c => c.Action is AssetAction.Installed or AssetAction.Updated);
+    public int Removed => Changes.Count(c => c.Action == AssetAction.Removed);
     public IEnumerable<AssetChange> Skipped => Changes.Where(c => c.Action == AssetAction.Skipped);
 }
 
@@ -101,16 +122,30 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
 
     public FactoryAssetCatalog Catalog => catalog;
 
-    public async Task<ProjectAssetReport> InspectAsync(string projectRoot, CancellationToken cancellationToken)
+    public Task<ProjectAssetReport> InspectAsync(string projectRoot, CancellationToken cancellationToken) =>
+        InspectAsync(projectRoot, null, cancellationToken);
+
+    /// <summary>
+    /// Compares the project with the factory. <paramref name="databases"/> is the project's database choice; null uses
+    /// the one recorded in the manifest, or the default (SQL Server) for manifests that recorded none.
+    /// </summary>
+    public async Task<ProjectAssetReport> InspectAsync(string projectRoot, ProjectDatabases? databases, CancellationToken cancellationToken)
     {
         var root = ProjectPaths.Normalize(projectRoot);
         var manifest = await ProjectManifest.ReadAsync(root, cancellationToken).ConfigureAwait(false);
+        var selection = databases ?? manifest?.Databases ?? ProjectDatabasesText.Default;
         var masters = await catalog.ListAsync(cancellationToken).ConfigureAwait(false);
         var states = new List<ProjectAssetState>();
 
         foreach (var master in masters)
         {
             var entry = manifest?.Find(master.RelativePath);
+            var applies = master.AppliesTo(selection);
+            if (!applies && entry is null)
+            {
+                continue; // for another database and never installed here: not this project's concern
+            }
+
             var local = await ReadLocalAsync(root, master.RelativePath, cancellationToken).ConfigureAwait(false);
             states.Add(new ProjectAssetState
             {
@@ -123,7 +158,7 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
                 ManifestSha256 = entry?.Sha256,
                 LocalSha256 = local?.Sha256,
                 FactorySha256 = master.Sha256,
-                Status = StatusOf(entry, local?.Sha256, master.Sha256),
+                Status = applies ? StatusOf(entry, local?.Sha256, master.Sha256) : AssetStatus.NotSelected,
             });
         }
 
@@ -143,7 +178,7 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
             });
         }
 
-        return new ProjectAssetReport(root, manifest, states.OrderBy(s => s.Kind).ThenBy(s => s.Path, StringComparer.Ordinal).ToList());
+        return new ProjectAssetReport(root, manifest, states.OrderBy(s => s.Kind).ThenBy(s => s.Path, StringComparer.Ordinal).ToList(), selection);
     }
 
     internal static AssetStatus StatusOf(ManifestEntry? entry, string? localSha, string factorySha)
@@ -178,7 +213,16 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
     /// .gitignore lines, a backlog/ folder and a PROJECT.md stub, and writes .factory/manifest.json.
     /// Files already tracked by the manifest are left for <see cref="UpgradeAsync"/>.
     /// </summary>
-    public async Task<AssetOperationResult> InstallAsync(string projectRoot, string? projectKey, bool overwriteConflicts, CancellationToken cancellationToken)
+    public Task<AssetOperationResult> InstallAsync(string projectRoot, string? projectKey, bool overwriteConflicts, CancellationToken cancellationToken) =>
+        InstallAsync(projectRoot, projectKey, null, overwriteConflicts, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="InstallAsync(string, string?, bool, CancellationToken)"/>, installing only the rules for
+    /// <paramref name="databases"/> (null: the manifest's choice, or the default). Files installed earlier for another
+    /// database are reported as <see cref="AssetStatus.NotSelected"/> and left for <see cref="UpgradeAsync(string, IReadOnlyCollection{string}, bool, CancellationToken)"/>.
+    /// </summary>
+    public async Task<AssetOperationResult> InstallAsync(string projectRoot, string? projectKey, ProjectDatabases? databases, bool overwriteConflicts,
+        CancellationToken cancellationToken)
     {
         var root = ProjectPaths.Normalize(projectRoot);
         if (!Directory.Exists(root))
@@ -186,13 +230,13 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
             throw new DirectoryNotFoundException($"Project folder '{root}' does not exist.");
         }
 
-        var report = await InspectAsync(root, cancellationToken).ConfigureAwait(false);
+        var report = await InspectAsync(root, databases, cancellationToken).ConfigureAwait(false);
         var masters = (await catalog.ListAsync(cancellationToken).ConfigureAwait(false)).ToDictionary(m => m.RelativePath, StringComparer.Ordinal);
         var now = _time.GetUtcNow().UtcDateTime;
         var entries = (report.Manifest?.Files ?? []).ToDictionary(f => f.Path, StringComparer.Ordinal);
         var changes = new List<AssetChange>();
 
-        foreach (var state in report.Assets.Where(s => s.Status != AssetStatus.RemovedFromFactory))
+        foreach (var state in report.Assets.Where(s => !s.IsRetired))
         {
             var master = masters[state.Path];
             switch (state.Status)
@@ -226,6 +270,7 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
         {
             FactoryVersion = Projects.FactoryVersion.Current,
             ProjectKey = projectKey ?? report.Manifest?.ProjectKey,
+            Databases = report.Databases,
             InstalledUtc = report.Manifest?.InstalledUtc ?? now,
             UpdatedUtc = now,
             Files = entries.Values.ToList(),
@@ -238,12 +283,21 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
     /// Updates only <paramref name="paths"/> to the factory's master copies. A file changed locally is skipped unless
     /// <paramref name="overwriteLocalChanges"/>; a file the factory no longer ships is only dropped from the manifest.
     /// </summary>
-    public async Task<AssetOperationResult> UpgradeAsync(string projectRoot, IReadOnlyCollection<string> paths, bool overwriteLocalChanges,
-        CancellationToken cancellationToken)
+    public Task<AssetOperationResult> UpgradeAsync(string projectRoot, IReadOnlyCollection<string> paths, bool overwriteLocalChanges,
+        CancellationToken cancellationToken) =>
+        UpgradeAsync(projectRoot, paths, null, overwriteLocalChanges, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="UpgradeAsync(string, IReadOnlyCollection{string}, bool, CancellationToken)"/> for a project using
+    /// <paramref name="databases"/> (null: the manifest's choice). A retired file (no longer shipped, or for a database
+    /// the project does not use) is deleted when nobody changed it since install; an edited one is kept and untracked.
+    /// </summary>
+    public async Task<AssetOperationResult> UpgradeAsync(string projectRoot, IReadOnlyCollection<string> paths, ProjectDatabases? databases,
+        bool overwriteLocalChanges, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(paths);
         var root = ProjectPaths.Normalize(projectRoot);
-        var report = await InspectAsync(root, cancellationToken).ConfigureAwait(false);
+        var report = await InspectAsync(root, databases, cancellationToken).ConfigureAwait(false);
         if (report.Manifest is null)
         {
             throw new InvalidOperationException("The factory files are not installed in this project yet. Install them first.");
@@ -263,10 +317,10 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
                 continue;
             }
 
-            if (state.Status == AssetStatus.RemovedFromFactory)
+            if (state.IsRetired)
             {
                 entries.Remove(path);
-                changes.Add(new AssetChange(path, AssetAction.Untracked, "The factory no longer ships this file; it was left in place and is no longer tracked."));
+                changes.Add(Retire(root, state, report.Databases));
                 continue;
             }
 
@@ -293,9 +347,10 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
 
         var manifest = report.Manifest with
         {
-            FactoryVersion = changes.Any(c => c.Action is AssetAction.Installed or AssetAction.Updated)
+            FactoryVersion = changes.Any(c => c.Action is AssetAction.Installed or AssetAction.Updated or AssetAction.Removed)
                 ? Projects.FactoryVersion.Current
                 : report.Manifest.FactoryVersion,
+            Databases = report.Databases,
             UpdatedUtc = now,
             Files = entries.Values.ToList(),
         };
@@ -355,6 +410,27 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
 
         var text = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
         return new AgentVersionRecord { Name = agentName, Version = AssetFile.ReadVersion(text), Sha256 = AssetFile.Hash(text) };
+    }
+
+    /// <summary>Takes a retired file out of the project: deleted if it is exactly what the factory installed, else left alone.</summary>
+    private static AssetChange Retire(string root, ProjectAssetState state, ProjectDatabases databases)
+    {
+        var why = state.Status == AssetStatus.NotSelected
+            ? $"it is not for this project's database ({ProjectDatabasesText.Describe(databases)})"
+            : "the factory no longer ships it";
+        if (state.LocalSha256 is null)
+        {
+            return new AssetChange(state.Path, AssetAction.Untracked, $"Already deleted from the project; no longer tracked because {why}.");
+        }
+
+        if (state.LocalSha256 != state.ManifestSha256)
+        {
+            return new AssetChange(state.Path, AssetAction.Untracked,
+                $"Changed locally, so it was left in place and is no longer tracked ({why}). Delete it yourself if it no longer applies.");
+        }
+
+        File.Delete(Resolve(root, state.Path));
+        return new AssetChange(state.Path, AssetAction.Removed, $"Unchanged since install; removed because {why}.");
     }
 
     private static ManifestEntry Entry(MasterAsset master, DateTime now) => new()

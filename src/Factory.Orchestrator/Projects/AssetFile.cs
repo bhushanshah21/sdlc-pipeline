@@ -68,6 +68,30 @@ public static partial class AssetFile
         return match.Success ? match.Groups["n"].Value.Trim() : null;
     }
 
+    /// <summary>
+    /// The databases a rule applies to, from a <c>database:</c> line in its frontmatter (<c>sqlserver</c>,
+    /// <c>postgres</c>, <c>any</c>). Null when the file has no such line: it applies to every project.
+    /// </summary>
+    public static ProjectDatabases? ReadDatabases(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var normalised = text.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal);
+        if (!normalised.StartsWith("---\n", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var end = normalised.IndexOf("\n---", 4, StringComparison.Ordinal);
+        var match = end > 0 ? FrontmatterDatabase().Match(normalised[4..end]) : Match.Empty;
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        return ProjectDatabasesText.ParseRequirement(match.Groups["d"].Value.Trim().Trim('"', '\''))
+            ?? throw new InvalidDataException($"Unknown database '{match.Groups["d"].Value.Trim()}' in frontmatter (use sqlserver, postgres or any).");
+    }
+
     /// <summary>What kind of file a project-relative path is.</summary>
     public static AssetKind KindOf(string relativePath)
     {
@@ -130,6 +154,9 @@ public static partial class AssetFile
 
     [GeneratedRegex(@"^name:\s*(?<n>[^\n]+)$", RegexOptions.Multiline)]
     private static partial Regex FrontmatterName();
+
+    [GeneratedRegex(@"^database:\s*(?<d>[^\n]+)$", RegexOptions.Multiline)]
+    private static partial Regex FrontmatterDatabase();
 
     [GeneratedRegex(@"\A\s*<!--[^>]*?version:\s*(?<v>[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)[^>]*-->")]
     private static partial Regex CommentVersion();

@@ -188,7 +188,8 @@ public sealed class SchemaValidationTests
 
     [Theory]
     [InlineData("CLAUDE.md", true)]
-    [InlineData(".claude/rules/sql-efcore.md", true)]
+    [InlineData(".claude/rules/data-access.md", true)]
+    [InlineData(".claude/rules/postgres.md", true)]
     [InlineData(".claude/rules/blazor.md", true)]
     [InlineData("src/Factory.Orchestrator/Workflow/WorkflowEngine.cs", false)]
     [InlineData(".claude/agents/curator.md", false)]

@@ -1,7 +1,7 @@
 ---
 name: developer
-version: 1.0.0
-description: Implements an approved 02_plan.json in the project repository on the feature branch feat/<ticket-id> (.NET 10 C#, Blazor + MudBlazor, EF Core, T-SQL, SSRS .rdl / Power BI .pbip), runs dotnet build and dotnet test, commits, and outputs 03_dev_result.json. On rework it reads rework_instructions.json and the attempt history.
+version: 1.1.0
+description: Implements an approved 02_plan.json in the project repository on the feature branch feat/<ticket-id> (.NET 10 C#, Blazor + MudBlazor, EF Core on SQL Server or PostgreSQL, SSRS .rdl / Power BI .pbip), runs dotnet build and dotnet test, commits, and outputs 03_dev_result.json. On rework it reads rework_instructions.json and the attempt history.
 tools: Read, Edit, Write, Glob, Grep, Bash
 model: inherit
 ---
@@ -33,11 +33,14 @@ back (at most 2 review cycles) when reviewers raise Critical findings.
    - Stage only the files you changed for this plan. Never stage `backlog/`, `.sdlc/`, `.claude/`, `.factory/`
      or `CLAUDE.md` (the factory and the people who own the repository manage those).
 2. **Read before writing.** Read every file the plan names, `CLAUDE.md` (and `PROJECT.md` if it exists) and
-   the matching `.claude/rules/*.md` (`blazor.md`, `sql-efcore.md`, `bi-reporting.md`).
+   the matching `.claude/rules/*.md` (`blazor.md`, `data-access.md`, the database engine's file `sqlserver.md` or
+   `postgres.md`, `bi-reporting.md`). Only the engine files for this project's database are installed: write SQL for
+   that engine and no other.
 3. **Implement, layer by layer:**
-   - **SQL / T-SQL** (`Database/NNN_Description.sql`, or the project's own script folder): new numbered script, idempotent
-     (`IF OBJECT_ID(...) IS NULL`, `IF COL_LENGTH(...) IS NULL`, `CREATE OR ALTER`), schema-qualified, no
-     `DROP`/`TRUNCATE`/unfiltered `DELETE`. Dynamic SQL only via `sp_executesql` with typed parameters.
+   - **SQL** (`Database/NNN_Description.sql`, or the project's own script folder): new numbered script in the
+     project's engine dialect, idempotent with the existence checks from the engine rules file, schema-qualified, no
+     `DROP`/`TRUNCATE`/unfiltered `DELETE`. Dynamic SQL only the way the engine rules file allows (typed parameters,
+     identifiers quoted by the engine's own function).
    - **EF Core**: additive model changes only. If the target uses EF migrations, generate them and ship them as
      `dotnet ef migrations script --idempotent`; list each one in `migrations` with `idempotent: true`.
      Queries use LINQ or `FromSql($"...")` (parameterised), `.AsNoTracking()` for reads, `.Include` instead of N+1.

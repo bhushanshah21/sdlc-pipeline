@@ -145,14 +145,14 @@ public sealed class PostApprovalCurationTests : IDisposable
         await using var db = _h.Db.CreateDbContext();
         var suggestion = await db.RuleSuggestions.SingleAsync();
         Assert.Equal(RuleSuggestionStatus.Pending, suggestion.Status);
-        Assert.Equal(".claude/rules/sql-efcore.md", suggestion.TargetFile);
+        Assert.Equal(".claude/rules/data-access.md", suggestion.TargetFile);
     }
 
     [Fact]
     public async Task Curator_NeverEditsClaudeMdOrRules()
     {
         Directory.CreateDirectory(Path.Combine(_h.Paths.RepositoryRoot, ".claude", "rules"));
-        var rules = Path.Combine(_h.Paths.RepositoryRoot, ".claude", "rules", "sql-efcore.md");
+        var rules = Path.Combine(_h.Paths.RepositoryRoot, ".claude", "rules", "data-access.md");
         var claude = Path.Combine(_h.Paths.RepositoryRoot, "CLAUDE.md");
         await File.WriteAllTextAsync(rules, "# rules\n");
         await File.WriteAllTextAsync(claude, "# claude\n");

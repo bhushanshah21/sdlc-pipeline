@@ -8,4 +8,4 @@ sqlcmd -S localhost,1433 -U sa -P "$MSSQL_SA_PASSWORD" -C -Q "IF DB_ID('SampleSa
 for f in Database/0*.sql; do sqlcmd -S localhost,1433 -U sa -P "$MSSQL_SA_PASSWORD" -C -d SampleSales -i "$f"; done
 ```
 
-New scripts use the next number (`004_...sql`) and follow `.claude/rules/sql-efcore.md`.
+New scripts use the next number (`004_...sql`) and follow `.claude/rules/data-access.md` and `.claude/rules/sqlserver.md`.

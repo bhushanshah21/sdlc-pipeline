@@ -34,7 +34,9 @@ public sealed class ProjectAssetServiceTests : IDisposable
         }
 
         Assert.True(File.Exists(ProjectFile("CLAUDE.md")));
-        Assert.True(File.Exists(ProjectFile(".claude/rules/sql-efcore.md")));
+        Assert.True(File.Exists(ProjectFile(".claude/rules/data-access.md")));
+        Assert.True(File.Exists(ProjectFile(".claude/rules/sqlserver.md"))); // default database when none is chosen
+        Assert.False(File.Exists(ProjectFile(".claude/rules/postgres.md")));
         Assert.True(File.Exists(ProjectFile(".sdlc/schemas/02_plan.schema.json")));
         Assert.True(File.Exists(ProjectFile("backlog/README.md")));
         Assert.True(File.Exists(ProjectFile("PROJECT.md")));
@@ -48,7 +50,7 @@ public sealed class ProjectAssetServiceTests : IDisposable
         Assert.NotNull(developer);
         Assert.Equal(AssetKind.Agent, developer.Kind);
         Assert.Equal("developer", developer.Name);
-        Assert.Equal("1.0.0", developer.Version);
+        Assert.Equal(TestProjects.AgentVersion("developer"), developer.Version);
         Assert.Equal(AssetFile.Hash(await File.ReadAllTextAsync(MasterAgent("developer"))), developer.Sha256);
         Assert.DoesNotContain(manifest.Files, f => f.Path == "PROJECT.md"); // project-owned, never tracked
         Assert.True(result.Written > 20);
@@ -97,8 +99,8 @@ public sealed class ProjectAssetServiceTests : IDisposable
         // The project edits its copies (allowed), the factory ships new versions, one file is deleted, one is new.
         await File.AppendAllTextAsync(ProjectFile(".claude/agents/developer.md"), "\nAlways run the linter.\n");
         await File.AppendAllTextAsync(ProjectFile(".claude/agents/qa.md"), "\nLocal note.\n");
-        Bump(MasterAgent("planner"), "1.1.0");
-        Bump(MasterAgent("qa"), "1.1.0");
+        Bump(MasterAgent("planner"), "9.1.0");
+        Bump(MasterAgent("qa"), "9.1.0");
         File.Delete(ProjectFile(".claude/rules/blazor.md"));
         _factory.Write("templates/project/.claude/agents/release-notes.md", "---\nname: release-notes\nversion: 1.0.0\n---\nNew agent.\n");
         // A Windows checkout (CRLF) of an untouched file is not a change.
@@ -115,8 +117,8 @@ public sealed class ProjectAssetServiceTests : IDisposable
         Assert.Equal(AssetStatus.NotInstalled, Status(".claude/agents/release-notes.md"));
         Assert.Equal(AssetStatus.UpToDate, Status(".claude/agents/intake.md"));
         var planner = report.Assets.Single(a => a.Path == ".claude/agents/planner.md");
-        Assert.Equal("1.0.0", planner.InstalledVersion);
-        Assert.Equal("1.1.0", planner.FactoryVersion);
+        Assert.Equal(TestProjects.AgentVersion("planner"), planner.InstalledVersion);
+        Assert.Equal("9.1.0", planner.FactoryVersion);
         Assert.Equal(4, report.UpgradesAvailable);
         Assert.Equal(2, report.LocalChanges);
     }
@@ -126,20 +128,21 @@ public sealed class ProjectAssetServiceTests : IDisposable
     {
         await _service.InstallAsync(_project.Path, "p", false, default);
         await File.AppendAllTextAsync(ProjectFile(".claude/agents/qa.md"), "\nLocal note.\n");
-        Bump(MasterAgent("planner"), "1.1.0");
-        Bump(MasterAgent("reviewer-uiux"), "1.0.1");
-        Bump(MasterAgent("qa"), "2.0.0");
+        Bump(MasterAgent("planner"), "9.1.0");
+        Bump(MasterAgent("reviewer-uiux"), "9.0.1");
+        Bump(MasterAgent("qa"), "9.2.0");
         var uiuxBefore = await File.ReadAllTextAsync(ProjectFile(".claude/agents/reviewer-uiux.md"));
 
         var result = await _service.UpgradeAsync(_project.Path, [".claude/agents/planner.md", ".claude/agents/qa.md"], overwriteLocalChanges: false, default);
 
-        Assert.Contains(result.Changes, c => c.Path == ".claude/agents/planner.md" && c.Action == AssetAction.Updated && c.Reason == "1.0.0 → 1.1.0");
+        Assert.Contains(result.Changes, c => c.Path == ".claude/agents/planner.md" && c.Action == AssetAction.Updated
+            && c.Reason == $"{TestProjects.AgentVersion("planner")} → 9.1.0");
         Assert.Contains(result.Changes, c => c.Path == ".claude/agents/qa.md" && c.Action == AssetAction.Skipped);
         Assert.Contains("Local note.", await File.ReadAllTextAsync(ProjectFile(".claude/agents/qa.md")), StringComparison.Ordinal);
         Assert.Equal(uiuxBefore, await File.ReadAllTextAsync(ProjectFile(".claude/agents/reviewer-uiux.md"))); // not chosen
         var manifest = (await ProjectManifest.ReadAsync(_project.Path, default))!;
-        Assert.Equal("1.1.0", manifest.Find(".claude/agents/planner.md")!.Version);
-        Assert.Equal("1.0.0", manifest.Find(".claude/agents/reviewer-uiux.md")!.Version);
+        Assert.Equal("9.1.0", manifest.Find(".claude/agents/planner.md")!.Version);
+        Assert.Equal(TestProjects.AgentVersion("reviewer-uiux"), manifest.Find(".claude/agents/reviewer-uiux.md")!.Version);
 
         var forced = await _service.UpgradeAsync(_project.Path, [".claude/agents/qa.md"], overwriteLocalChanges: true, default);
 
@@ -151,17 +154,33 @@ public sealed class ProjectAssetServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Upgrade_OfAFileTheFactoryDropped_OnlyStopsTrackingIt()
+    public async Task Upgrade_OfAnUnchangedFileTheFactoryDropped_RemovesIt()
     {
         await _service.InstallAsync(_project.Path, "p", false, default);
         File.Delete(_factory.Combine("templates", "project", ".claude", "rules", "bi-reporting.md"));
-        Assert.Equal(AssetStatus.RemovedFromFactory,
-            (await _service.InspectAsync(_project.Path, default)).Assets.Single(a => a.Path == ".claude/rules/bi-reporting.md").Status);
+        var report = await _service.InspectAsync(_project.Path, default);
+        Assert.Equal(AssetStatus.RemovedFromFactory, report.Assets.Single(a => a.Path == ".claude/rules/bi-reporting.md").Status);
+        Assert.Equal(1, report.Retired);
 
         var result = await _service.UpgradeAsync(_project.Path, [".claude/rules/bi-reporting.md"], false, default);
 
+        Assert.Equal(AssetAction.Removed, Assert.Single(result.Changes).Action);
+        Assert.Equal(1, result.Removed);
+        Assert.False(File.Exists(ProjectFile(".claude/rules/bi-reporting.md")));
+        Assert.Null((await ProjectManifest.ReadAsync(_project.Path, default))!.Find(".claude/rules/bi-reporting.md"));
+    }
+
+    [Fact]
+    public async Task Upgrade_OfAnEditedFileTheFactoryDropped_KeepsItAndOnlyStopsTrackingIt()
+    {
+        await _service.InstallAsync(_project.Path, "p", false, default);
+        await File.AppendAllTextAsync(ProjectFile(".claude/rules/bi-reporting.md"), "\n- Our own report rule.\n");
+        File.Delete(_factory.Combine("templates", "project", ".claude", "rules", "bi-reporting.md"));
+
+        var result = await _service.UpgradeAsync(_project.Path, [".claude/rules/bi-reporting.md"], overwriteLocalChanges: true, default);
+
         Assert.Equal(AssetAction.Untracked, Assert.Single(result.Changes).Action);
-        Assert.True(File.Exists(ProjectFile(".claude/rules/bi-reporting.md")));
+        Assert.Contains("Our own report rule", await File.ReadAllTextAsync(ProjectFile(".claude/rules/bi-reporting.md")), StringComparison.Ordinal);
         Assert.Null((await ProjectManifest.ReadAsync(_project.Path, default))!.Find(".claude/rules/bi-reporting.md"));
     }
 
@@ -189,7 +208,7 @@ public sealed class ProjectAssetServiceTests : IDisposable
         Assert.Equal(9, agents.Count);
         var developer = agents.Single(a => a.Name == "developer");
         Assert.True(developer.ChangedLocally);
-        Assert.Equal("1.0.0", developer.InstalledVersion);
+        Assert.Equal(TestProjects.AgentVersion("developer"), developer.InstalledVersion);
         Assert.Equal(AssetFile.Hash(await File.ReadAllTextAsync(ProjectFile(".claude/agents/developer.md"))), developer.Sha256);
         var intake = agents.Single(a => a.Name == "intake");
         Assert.False(intake.ChangedLocally);

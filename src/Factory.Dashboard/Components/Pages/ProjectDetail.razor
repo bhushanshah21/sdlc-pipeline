@@ -23,10 +23,10 @@
         <MudButton Variant="Variant.Text" Href="@($"?project={Uri.EscapeDataString(_project.Key)}")">Backlog</MudButton>
         <MudButton Variant="Variant.Text" Href="@($"pipeline?project={_project.Id}")">Runs</MudButton>
     </MudStack>
-    <MudText Typo="Typo.body2" Class="mb-4"><code>@_project.LocalPath</code>@(_project.GitHubRepository is null ? "" : $" · {_project.GitHubRepository} ({_project.DefaultBranch})")</MudText>
+    <MudText Typo="Typo.body2" Class="mb-4"><code>@_project.LocalPath</code>@(_project.GitHubRepository is null ? "" : $" · {_project.GitHubRepository} ({_project.DefaultBranch})") · Database: @ProjectDatabasesText.Describe(_project.Databases)</MudText>
 
     <MudTabs Elevation="1" Rounded="true" TabPanelsClass="pa-4" ApplyEffectsToContainer="true">
-        <MudTabPanel Text="@($"Agents and files{(_report is null ? "" : _report.UpgradesAvailable + _report.LocalChanges > 0 ? " (!)" : "")}")">
+        <MudTabPanel Text="@($"Agents and files{(_report is null ? "" : _report.UpgradesAvailable + _report.LocalChanges + _report.Retired > 0 ? " (!)" : "")}")">
             @if (_report is null)
             {
                 <MudProgressCircular Indeterminate="true" aria-label="Checking the project's files" />
@@ -43,8 +43,16 @@
                     {
                         <span>Installed or last upgraded by factory <strong>@_report.Manifest.FactoryVersion</strong> on @_report.Manifest.UpdatedUtc.ToLocalTime().ToString("g").</span>
                     }
-                    @_report.UpgradesAvailable update(s) available, @_report.LocalChanges file(s) changed locally.
+                    @_report.UpgradesAvailable update(s) available, @_report.Retired file(s) to remove, @_report.LocalChanges file(s) changed locally.
                 </MudText>
+                @if (_report.DatabasesChanged)
+                {
+                    <MudAlert Severity="Severity.Info" Class="mb-3">
+                        The database is now @ProjectDatabasesText.Describe(_report.Databases), but the installed rules are for
+                        @ProjectDatabasesText.Describe(_report.Manifest!.Databases ?? ProjectDatabasesText.Default). Select the available updates and upgrade to
+                        add the new rules and remove the old ones (files you edited are kept).
+                    </MudAlert>
+                }
 
                 @if (_report.Manifest is null)
                 {
@@ -70,7 +78,7 @@
                         </HeaderContent>
                         <RowTemplate>
                             <MudTd DataLabel="Select">
-                                @if (context.CanUpgrade || context.Status == AssetStatus.RemovedFromFactory)
+                                @if (context.CanUpgrade || context.IsRetired)
                                 {
                                     <MudCheckBox T="bool" Value="@_selected.Contains(context.Path)" ValueChanged="@(v => Toggle(context.Path, v))"
                                                  aria-label="@($"Select {context.Path}")" Dense="true" />
@@ -188,7 +196,7 @@
 
     private void SelectUpdates()
     {
-        foreach (var asset in _report?.Assets.Where(a => a.Status is AssetStatus.UpdateAvailable or AssetStatus.NotInstalled or AssetStatus.Missing) ?? [])
+        foreach (var asset in _report?.Assets.Where(a => a.Status is AssetStatus.UpdateAvailable or AssetStatus.NotInstalled or AssetStatus.Missing || a.IsRetired) ?? [])
         {
             _selected.Add(asset.Path);
         }
@@ -206,7 +214,7 @@
         var result = await Registry.UpgradeAsync(ProjectId, _selected.ToList(), _overwrite);
         _lastChanges = result.Changes;
         _selected.Clear();
-        return $"Upgraded {result.Written} file(s); {result.Skipped.Count()} skipped.";
+        return $"Upgraded {result.Written} file(s), removed {result.Removed}; {result.Skipped.Count()} skipped.";
     });
 
     private Task SaveAsync() => ActAsync(async () =>
@@ -226,7 +234,15 @@
         var info = await Registry.DetectGitAsync(_model.LocalPath ?? "", _model.GitRemoteName);
         _model.GitHubRepository = info.GitHubRepository ?? _model.GitHubRepository;
         _model.DefaultBranch = info.DefaultBranch ?? _model.DefaultBranch;
-        Snackbar.Add(info.IsRepository ? $"Read from git: {info.GitHubRepository ?? "no GitHub remote"}." : "That folder is not a git repository.", Severity.Info);
+        var databases = await Registry.DetectDatabasesAsync(_model.LocalPath ?? "");
+        if (databases.Found)
+        {
+            _model.DatabaseChoice = ProjectFormModel.ChoiceKey(databases.Databases);
+        }
+
+        Snackbar.Add((info.IsRepository ? $"Read from git: {info.GitHubRepository ?? "no GitHub remote"}. " : "That folder is not a git repository. ") +
+                     (databases.Found ? $"Packages suggest {ProjectDatabasesText.Describe(databases.Databases)}; save to apply." : "No database package references found."),
+            Severity.Info);
     }
 
     private async Task ActAsync(Func<Task<string>> action, bool resetForm = false)
@@ -261,6 +277,7 @@
         AssetStatus.NotInstalled => "New in the factory",
         AssetStatus.Conflict => "Project has its own file",
         AssetStatus.RemovedFromFactory => "No longer in the factory",
+        AssetStatus.NotSelected => "Not for this database",
         _ => status.ToString(),
     };
 

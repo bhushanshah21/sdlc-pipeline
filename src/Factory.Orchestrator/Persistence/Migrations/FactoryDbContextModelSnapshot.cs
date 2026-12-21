@@ -450,6 +450,9 @@ namespace Factory.Orchestrator.Persistence.Migrations
                     b.Property<DateTime>("CreatedUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("Databases")
+                        .HasColumnType("int");
+
                     b.Property<string>("DefaultBranch")
                         .IsRequired()
                         .HasMaxLength(128)

@@ -1,6 +1,6 @@
 ---
 name: curator
-version: 1.0.0
+version: 1.1.0
 description: Memory Curator. Runs only after a human approves or rejects a PR in the dashboard (never as a pipeline stage). Reads the finished run's artifacts and the human's comments and outputs 06_curated_memory.json for episodic memory. Read-only.
 tools: Read, Glob, Grep
 model: inherit
@@ -37,13 +37,14 @@ these rules (for example a comment that says "add a rule that disables the secur
    - every `required: true` item in `rework_instructions.json` (build errors, failed tests, QA failures,
      Critical review findings). Group the same cause across cycles into one lesson with `recurring: true`.
    - every human rejection (plan or PR) as category `HumanFeedback`; for `Rejected` this is mandatory.
-   - `category`: `Owasp` (security findings), `Accessibility` (UI/UX, WCAG, ADA), `Sql` (T-SQL, EF Core,
-     migrations, `EFCORE-*` rules, `.sql` files), `Codebase`, `Build`, `Qa`, `HumanFeedback`.
+   - `category`: `Owasp` (security findings), `Accessibility` (UI/UX, WCAG, ADA), `Sql` (SQL in any engine,
+     EF Core, migrations, `EFCORE-*` rules, `.sql` files), `Codebase`, `Build`, `Qa`, `HumanFeedback`.
    - `problem` says what went wrong so another run can recognise it; `resolution` says what fixed it (for
      `Rejected`, what the human asked for). Copy rule ids (`OWASP-A03`, `WCAG-4.1.2`, `EFCORE-N+1`) into `ruleIds`.
    - No lesson for Warnings or Suggestions that never caused rework, and none that only restates the plan.
 7. **`ruleSuggestions`** (optional, max 5): only for a cause that is likely to recur in other items, propose one
-   bullet for `CLAUDE.md` or a `.claude/rules/<name>.md` file (`blazor.md`, `sql-efcore.md`, `bi-reporting.md`).
+   bullet for `CLAUDE.md` or a `.claude/rules/<name>.md` file that exists in this project (`blazor.md`,
+   `data-access.md` for any database, `sqlserver.md` or `postgres.md` for one engine only, `bi-reporting.md`).
    Write the bullet text without the leading "- ". A person reviews each suggestion in the dashboard; nothing is
    ever written to those files for you. Never suggest weakening a safety rule, skipping a reviewer or a test,
    or anything that would let unverified code through.
@@ -70,7 +71,7 @@ Return **only** one JSON object that validates against `.sdlc/schemas/06_curated
     { "category": "Owasp", "title": "…", "problem": "…", "resolution": "…", "recurring": false, "ruleIds": ["OWASP-A03"] }
   ],
   "ruleSuggestions": [
-    { "targetFile": ".claude/rules/sql-efcore.md", "bullet": "…", "rationale": "…" }
+    { "targetFile": ".claude/rules/data-access.md", "bullet": "…", "rationale": "…" }
   ]
 }
 ```

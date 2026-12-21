@@ -116,9 +116,9 @@ public sealed class PullRequestTests : IDisposable
         Assert.True(request.Draft);
         Assert.StartsWith("FEAT-001: ", request.Title, StringComparison.Ordinal);
         Assert.Contains($"Enterprise Software Factory **{FactoryVersion.Build}**", request.Body, StringComparison.Ordinal);
-        Assert.Contains("| intake | 1.0.0 |", request.Body, StringComparison.Ordinal);
-        Assert.Contains("| developer | 1.0.0 |", request.Body, StringComparison.Ordinal);
-        Assert.Contains("changed locally (installed 1.0.0)", request.Body, StringComparison.Ordinal);
+        Assert.Contains($"| intake | {TestProjects.AgentVersion("intake")} |", request.Body, StringComparison.Ordinal);
+        Assert.Contains($"| developer | {TestProjects.AgentVersion("developer")} |", request.Body, StringComparison.Ordinal);
+        Assert.Contains($"changed locally (installed {TestProjects.AgentVersion("developer")})", request.Body, StringComparison.Ordinal);
         Assert.Contains("never merges", request.Body, StringComparison.Ordinal);
         Assert.Equal(WorkflowStage.AwaitingPrApproval, run.Stage);
         Assert.Equal("https://github.com/acme/sample-sales/pull/42", run.PullRequestUrl);
