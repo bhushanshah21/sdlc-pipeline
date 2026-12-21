@@ -77,6 +77,14 @@ dotnet test EnterpriseFactory.sln
 
 Tests need no database: they use EF Core on SQLite in-memory and fake the Claude CLI.
 
+To check that your installed Claude Code CLI accepts every agent schema (free, no sign-in needed, no model call):
+
+```bash
+FACTORY_TEST_CLAUDE_CLI=claude dotnet test --filter "FullyQualifiedName~ClaudeCliSchemaIntegrationTests"
+```
+
+On Windows PowerShell: `$env:FACTORY_TEST_CLAUDE_CLI="claude"; dotnet test --filter "FullyQualifiedName~ClaudeCliSchemaIntegrationTests"`.
+
 ## 3. Run the EF Core migrations
 
 Either let the dashboard apply them on start (`Factory:ApplyMigrationsOnStartup` is `true` in Development), or run:
@@ -116,8 +124,13 @@ dotnet run --project src/Factory.Dashboard -- --Factory:Claude:Mode=Simulated
    The item's frontmatter `status` changes to `in-progress` and you are taken to the run.
 2. The worker runs the **intake** agent from `workspace/`:
    ```bash
-   claude -p --agent intake --output-format json --json-schema "<contents of 01_intake.schema.json>" --add-dir <repo root>
+   claude -p --agent intake --output-format json --json-schema "<01_intake.schema.json, minified, without $schema>" --add-dir <repo root>
    ```
+   The schemas in `.sdlc/schemas` declare JSON Schema draft 2020-12, which the CLI's own validator does not know
+   (it fails with `no schema with key or ref "https://json-schema.org/draft/2020-12/schema"`). The runner therefore
+   passes a copy without the `$schema` line (`ClaudeCliSchema`) and still validates the output against the full schema.
+   Keep the schemas to keywords draft-07 also understands: `prefixItems`, `unevaluatedProperties`,
+   `dependentRequired` and the like are refused with a clear error before the CLI starts.
    The prompt (item frontmatter + Markdown) goes on stdin. The output is validated against the schema
    (one automatic re-prompt with the errors if it does not match), saved to the database and to
    `.sdlc/runs/<runId>/01_intake.json`.

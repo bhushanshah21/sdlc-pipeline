@@ -10,7 +10,8 @@ using Microsoft.Extensions.Options;
 namespace Factory.Orchestrator.Agents;
 
 /// <summary>
-/// Runs <c>claude -p --agent &lt;name&gt; --output-format json --json-schema &lt;schema&gt;</c> inside workspace/,
+/// Runs <c>claude -p --agent &lt;name&gt; --output-format json --json-schema &lt;schema&gt;</c> inside workspace/ (the schema is
+/// the CLI copy from <see cref="ClaudeCliSchema"/>),
 /// sends the prompt on stdin, validates the returned artifact against the JSON Schema and records
 /// duration and token metrics. When the output breaks the schema, the agent is re-prompted with the
 /// validation errors up to <see cref="ClaudeOptions.SchemaRetryCount"/> times.
@@ -57,7 +58,19 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
         }
 
         Directory.CreateDirectory(_paths.WorkspaceDirectory);
-        var schemaText = _validator.GetSchemaText(invocation.OutputKind);
+        string schemaText;
+        try
+        {
+            // The CLI only accepts draft-07 style schemas; see ClaudeCliSchema for what changes.
+            schemaText = ClaudeCliSchema.ToCliSchema(_validator.GetSchemaText(invocation.OutputKind));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Fail(AgentFailureKind.ProcessFailed,
+                $"The {invocation.OutputKind} schema cannot be passed to the Claude CLI: {ex.Message}",
+                TimeSpan.Zero, AgentUsage.None, 0, null, null);
+        }
+
         var arguments = BuildArguments(invocation.AgentName, schemaText, _paths, _options);
         var maxAttempts = 1 + Math.Max(0, _options.SchemaRetryCount);
 
