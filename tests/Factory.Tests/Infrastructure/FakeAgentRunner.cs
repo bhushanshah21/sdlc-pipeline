@@ -33,6 +33,7 @@ public sealed class FakeAgentRunner : IAgentRunner
             ArtifactKind.DevResult => SampleArtifacts.DevResult(invocation.RunId, invocation.Attempt),
             ArtifactKind.QaReport => SampleArtifacts.QaReport(invocation.RunId, invocation.Attempt, QaVerdict),
             ArtifactKind.Review => SampleArtifacts.Review(invocation.RunId, invocation.Attempt, CategoryOf(invocation.AgentName), ReviewVerdict),
+            ArtifactKind.CuratedMemory => SampleArtifacts.CuratedMemory(invocation.RunId, invocation.ItemId),
             _ => throw new ArgumentOutOfRangeException(nameof(invocation)),
         };
 

@@ -24,7 +24,43 @@ public sealed class SchemaValidationTests
         ArtifactKind.QaReport => FactoryJson.Serialize(SampleArtifacts.QaReport(RunId, 2, QaVerdict.Fail)),
         ArtifactKind.Review => FactoryJson.Serialize(SampleArtifacts.ScenarioReview(RunId, 1, ReviewCategory.UiUx, withCritical: true)),
         ArtifactKind.ReworkInstructions => FactoryJson.Serialize(SampleRework()),
+        ArtifactKind.MemoryContext => FactoryJson.Serialize(SampleMemoryContext()),
+        ArtifactKind.CuratedMemory => FactoryJson.Serialize(SampleArtifacts.CuratedMemory(RunId, "FEAT-001")),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    private static MemoryContextArtifact SampleMemoryContext() => new()
+    {
+        RunId = RunId.ToString("D"),
+        ItemId = "FEAT-002",
+        RecalledAtStage = MemoryRecallStage.Intake,
+        GeneratedUtc = new DateTime(2026, 12, 21, 9, 0, 0, DateTimeKind.Utc),
+        QueryText = "Region filter on the sales page",
+        MemoryAvailable = true,
+        EmbeddingModel = "local-hash-384",
+        DuplicateThreshold = 0.85,
+        PotentialDuplicate = true,
+        SimilarRuns =
+        [
+            new RecalledRun
+            {
+                RunId = Guid.Parse("11111111-2222-3333-4444-555555555555").ToString("D"), ItemId = "FEAT-001", Title = "Region filter",
+                Summary = "Added a region filter.", Score = 0.91, IsPotentialDuplicate = true,
+                ModifiedFiles = ["SampleApp/Components/Pages/Sales.razor"], ArchitecturePatterns = ["LINQ filter"],
+                StackTags = [StackLayer.Blazor, StackLayer.Sql], CompletedUtc = new DateTime(2026, 12, 20, 9, 0, 0, DateTimeKind.Utc),
+            },
+        ],
+        Lessons =
+        [
+            new RecalledLesson
+            {
+                LessonId = Guid.Parse("aaaaaaaa-2222-3333-4444-555555555555").ToString("D"),
+                RunId = Guid.Parse("11111111-2222-3333-4444-555555555555").ToString("D"), ItemId = "FEAT-001",
+                Category = LessonCategory.Owasp, Title = "SQL injection", Problem = "FromSqlRaw with interpolation.",
+                Resolution = "Use FromSql or LINQ.", Score = 0.42, StackTags = [StackLayer.Sql],
+            },
+        ],
+        Notes = "1 similar completed run(s) and 1 lesson(s) recalled.",
     };
 
     private static ReworkInstructionsArtifact SampleRework()
@@ -148,6 +184,44 @@ public sealed class SchemaValidationTests
 
         Assert.False(result.IsValid);
         Assert.NotEmpty(result.Errors);
+    }
+
+    [Theory]
+    [InlineData("CLAUDE.md", true)]
+    [InlineData(".claude/rules/sql-efcore.md", true)]
+    [InlineData(".claude/rules/blazor.md", true)]
+    [InlineData("src/Factory.Orchestrator/Workflow/WorkflowEngine.cs", false)]
+    [InlineData(".claude/agents/curator.md", false)]
+    [InlineData(".claude/rules/../../CLAUDE.md", false)]
+    [InlineData("claude.md", false)]
+    public void CuratedMemory_RuleSuggestionsMayOnlyTargetClaudeMdOrRules(string targetFile, bool valid)
+    {
+        var node = JsonNode.Parse(Sample(ArtifactKind.CuratedMemory))!.AsObject();
+        node["ruleSuggestions"]![0]!["targetFile"] = targetFile;
+
+        Assert.Equal(valid, _validator.Validate(ArtifactKind.CuratedMemory, node.ToJsonString()).IsValid);
+    }
+
+    [Theory]
+    [InlineData("outcome", "\"Merged\"")]
+    [InlineData("lessonsLearned", "[{\"category\":\"Performance\",\"title\":\"t\",\"problem\":\"p\",\"resolution\":\"r\",\"recurring\":false,\"ruleIds\":[]}]")]
+    [InlineData("summary", "\"\"")]
+    [InlineData("stackTags", "[\"Excel\"]")]
+    public void CuratedMemory_WrongValues_AreRejected(string property, string valueJson)
+    {
+        var node = JsonNode.Parse(Sample(ArtifactKind.CuratedMemory))!.AsObject();
+        node[property] = JsonNode.Parse(valueJson);
+
+        Assert.False(_validator.Validate(ArtifactKind.CuratedMemory, node.ToJsonString()).IsValid);
+    }
+
+    [Fact]
+    public void MemoryContext_ScoreOutsideCosineRange_IsRejected()
+    {
+        var node = JsonNode.Parse(Sample(ArtifactKind.MemoryContext))!.AsObject();
+        node["similarRuns"]![0]!["score"] = 1.5;
+
+        Assert.False(_validator.Validate(ArtifactKind.MemoryContext, node.ToJsonString()).IsValid);
     }
 
     [Fact]

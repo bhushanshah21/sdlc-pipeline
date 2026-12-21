@@ -6,6 +6,7 @@ using Factory.Contracts.Validation;
 using Factory.Contracts.Workflow;
 using Factory.Orchestrator.Agents;
 using Factory.Orchestrator.Configuration;
+using Factory.Orchestrator.Memory;
 using Factory.Orchestrator.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -49,6 +50,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
     private readonly ILogger<WorkflowEngine> _logger;
     private readonly IWorkspaceVerifier _verifier;
     private readonly FactoryOptions _options;
+    private readonly IMemoryRecall _recall;
+    private readonly IMemoryCurationQueue? _curations;
     private readonly ConcurrentDictionary<Guid, byte> _executing = new();
 
     public WorkflowEngine(
@@ -63,7 +66,9 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         TimeProvider? time = null,
         ILogger<WorkflowEngine>? logger = null,
         IWorkspaceVerifier? verifier = null,
-        IOptions<FactoryOptions>? options = null)
+        IOptions<FactoryOptions>? options = null,
+        IMemoryRecall? memoryRecall = null,
+        IMemoryCurationQueue? curationQueue = null)
     {
         _dbFactory = dbFactory;
         _intake = intake;
@@ -77,6 +82,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         _logger = logger ?? NullLogger<WorkflowEngine>.Instance;
         _verifier = verifier ?? new NoopWorkspaceVerifier();
         _options = options?.Value ?? new FactoryOptions();
+        _recall = memoryRecall ?? new NullMemoryRecall();
+        _curations = curationQueue;
     }
 
     private DateTime UtcNow => _time.GetUtcNow().UtcDateTime;
@@ -213,12 +220,17 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             run.DevAttempts = 0;
         }
 
+        var curationId = default(Guid?);
         if (next == WorkflowStage.Completed)
         {
             run.CompletedUtc = UtcNow;
+
+            // Post-approval indexing: queued in the same save as the approval, so it survives a restart.
+            curationId = await QueueCurationAsync(db, run, CurationOutcome.Approved, actor, comment, cancellationToken).ConfigureAwait(false);
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        EnqueueCuration(curationId);
 
         if (next == WorkflowStage.Completed)
         {
@@ -245,6 +257,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var run = await LoadAsync(db, runId, cancellationToken).ConfigureAwait(false);
         var gate = run.Stage;
+        var curationId = default(Guid?);
         await AddLogAsync(db, run, StepOutcome.Rejected, actor, Clip($"{gate.ToDisplayName()} rejected: {feedback}", 2000), cancellationToken)
             .ConfigureAwait(false);
 
@@ -257,6 +270,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
                 break;
 
             case WorkflowStage.AwaitingPrApproval:
+                // The rejection note becomes a lesson learned; the unverified code never becomes a completed-run memory.
+                curationId = await QueueCurationAsync(db, run, CurationOutcome.Rejected, actor, feedback, cancellationToken).ConfigureAwait(false);
                 var next = WorkflowStateMachine.OnPrDecision(approved: false, run.ReviewCycles);
                 if (next == WorkflowStage.Developing)
                 {
@@ -278,6 +293,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        EnqueueCuration(curationId);
         AfterHumanAction(run);
     }
 
@@ -389,6 +405,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             return;
         }
 
+        await RecallAsync(db, run, MemoryRecallStage.Intake, MemoryQueries.ForIntake(item), ct).ConfigureAwait(false);
         var json = await RunAgentAsync(db, run, AgentCatalog.Intake, ArtifactKind.Intake, PromptBuilder.Intake(run, item, _paths), 1, ct)
             .ConfigureAwait(false);
         if (json is null)
@@ -406,6 +423,13 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
 
     private async Task RunPlanningAsync(FactoryDbContext db, WorkflowRun run, CancellationToken ct)
     {
+        if (run.IntakeJson is not null)
+        {
+            // Refresh recall with the intake agent's normalised summary: a sharper query than the raw ticket.
+            await RecallAsync(db, run, MemoryRecallStage.Planning, MemoryQueries.ForPlanning(FactoryJson.Deserialize<IntakeArtifact>(run.IntakeJson)), ct)
+                .ConfigureAwait(false);
+        }
+
         var json = await RunAgentAsync(db, run, AgentCatalog.Planner, ArtifactKind.Plan, PromptBuilder.Planning(run, _paths), run.PlanRevisions + 1, ct)
             .ConfigureAwait(false);
         if (json is null)
@@ -642,6 +666,93 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         await CompleteStageAsync(db, run, ArtifactKind.Review, run.ReviewJson, next, ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Pre-flight recall: queries episodic memory, saves 00_memory_context.json and logs what was found.
+    /// Memory is advisory, so a failure here never fails the run.
+    /// </summary>
+    private async Task RecallAsync(FactoryDbContext db, WorkflowRun run, MemoryRecallStage stage, string query, CancellationToken ct)
+    {
+        MemoryContextArtifact? context;
+        try
+        {
+            context = await _recall.RecallAsync(run.Id, run.ItemId, stage, query, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            LogRecallCrashed(_logger, run.Id, ex);
+            return;
+        }
+
+        if (context is null)
+        {
+            return;
+        }
+
+        if (stage == MemoryRecallStage.Planning && run.MemoryContextJson is not null)
+        {
+            try
+            {
+                context = MemoryContextMerge.KeepEarlierDuplicates(FactoryJson.Deserialize<MemoryContextArtifact>(run.MemoryContextJson), context);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // An older or hand-edited context; use the fresh one.
+            }
+        }
+
+        var json = FactoryJson.Serialize(context);
+        var check = _validator.Validate(ArtifactKind.MemoryContext, json);
+        if (!check.IsValid)
+        {
+            LogRecallInvalid(_logger, run.Id, check.ToString());
+            return;
+        }
+
+        run.MemoryContextJson = json;
+        await _artifacts.WriteAsync(run.Id, ArtifactKind.MemoryContext, json, ct).ConfigureAwait(false);
+        await AddLogAsync(db, run, StepOutcome.Succeeded, "memory", Clip($"Memory recall before {stage}: {context.Notes}", 2000), ct).ConfigureAwait(false);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Adds a Pending curation for the curator worker, unless memory or this kind of curation is turned off.</summary>
+    private async Task<Guid?> QueueCurationAsync(FactoryDbContext db, WorkflowRun run, CurationOutcome outcome, string actor, string? comment, CancellationToken ct)
+    {
+        var memory = _options.Memory;
+        if (_curations is null || !memory.Enabled
+            || (outcome == CurationOutcome.Approved && !memory.CurateOnApproval)
+            || (outcome == CurationOutcome.Rejected && !memory.CurateOnRejection))
+        {
+            return null;
+        }
+
+        var sequence = 1 + (await db.MemoryCurations.Where(c => c.RunId == run.Id).MaxAsync(c => (int?)c.Sequence, ct).ConfigureAwait(false) ?? 0);
+        var curation = new MemoryCuration
+        {
+            Id = Guid.NewGuid(),
+            RunId = run.Id,
+            ItemId = run.ItemId,
+            Outcome = outcome,
+            Sequence = sequence,
+            RequestedBy = Clip(actor, 128),
+            HumanComment = string.IsNullOrWhiteSpace(comment) ? null : Clip(comment, 4000),
+            CreatedUtc = UtcNow,
+        };
+        db.MemoryCurations.Add(curation);
+        await AddLogAsync(db, run, StepOutcome.Started, "memory",
+            outcome == CurationOutcome.Approved
+                ? "Memory curator queued: the approved run and its lessons will be indexed."
+                : "Memory curator queued: the rejection feedback will be indexed as a lesson.", ct).ConfigureAwait(false);
+        return curation.Id;
+    }
+
+    private void EnqueueCuration(Guid? curationId)
+    {
+        if (curationId is { } id)
+        {
+            _curations?.Enqueue(id);
+        }
+    }
+
     /// <summary>Adds <paramref name="entry"/> to the cumulative rework history, saves rework_instructions.json and queues a summary.</summary>
     private async Task SaveReworkAsync(WorkflowRun run, ReworkEntry entry, int reviewCycle, int nextDevAttempt, CancellationToken ct)
     {
@@ -803,6 +914,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         ArtifactKind.QaReport => run.QaReportJson,
         ArtifactKind.Review => run.ReviewJson,
         ArtifactKind.ReworkInstructions => run.ReworkJson,
+        ArtifactKind.MemoryContext => run.MemoryContextJson,
         _ => null,
     };
 
@@ -815,6 +927,12 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not update backlog item {ItemId} at its source")]
     private static partial void LogIntakeUpdateFailed(ILogger logger, string itemId, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Memory recall for run {RunId} threw; continuing without memory")]
+    private static partial void LogRecallCrashed(ILogger logger, Guid runId, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Memory context for run {RunId} broke its schema and was skipped: {Errors}")]
+    private static partial void LogRecallInvalid(ILogger logger, Guid runId, string errors);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Run {RunId} crashed during {Stage}")]
     private static partial void LogStageCrashed(ILogger logger, Guid runId, WorkflowStage stage, Exception exception);

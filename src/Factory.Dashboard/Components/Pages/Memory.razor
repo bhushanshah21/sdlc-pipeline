@@ -1,0 +1,319 @@
+@page "/memory"
+@using Factory.Orchestrator.Memory
+@implements IDisposable
+@inject MemoryExplorer Explorer
+@inject IRunNotifier Notifier
+@inject ISnackbar Snackbar
+
+<PageTitle>Memory &amp; Lessons Learned · Enterprise Factory</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" GutterBottom="true">Memory &amp; Lessons Learned</MudText>
+<MudText Typo="Typo.body1" Class="mb-3">
+    Episodic memory the agents recall before Intake and Planning. Only runs a person approved are stored as completed runs;
+    lessons come from rework cycles and from approval and rejection feedback, curated by the Memory Curator Agent.
+</MudText>
+
+<MudPaper Class="pa-3 mb-3" Elevation="1">
+    <MudStack Row="true" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center" Spacing="2">
+        @if (!Explorer.Options.Enabled)
+        {
+            <MudChip T="string" Color="Color.Default">Memory turned off (Factory:Memory:Enabled)</MudChip>
+        }
+        else if (_health is null)
+        {
+            <MudChip T="string" Color="Color.Default">Checking memory store…</MudChip>
+        }
+        else
+        {
+            <MudChip T="string" Color="@(_health.Reachable ? Color.Success : Color.Error)"
+                     Icon="@(_health.Reachable ? Icons.Material.Filled.CheckCircle : Icons.Material.Filled.ErrorOutline)">
+                @(_health.Reachable ? "Store reachable" : "Store unreachable")
+            </MudChip>
+        }
+        <MudText Typo="Typo.body2">@(_health?.Description ?? Explorer.StoreDescription)</MudText>
+        <MudText Typo="Typo.body2">Embeddings: <code>@Explorer.EmbeddingModel</code></MudText>
+        <MudText Typo="Typo.body2">Duplicate threshold: above @Explorer.Options.DuplicateThreshold.ToString("0.00")</MudText>
+    </MudStack>
+    @if (_health is { Reachable: false, Error: not null })
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@_health.Error</MudAlert>
+    }
+</MudPaper>
+
+<EditForm Model="this" OnSubmit="SearchAsync" FormName="memory-search">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
+        <MudTextField T="string" @bind-Value="_query" Label="Search past runs and lessons" Variant="Variant.Outlined"
+                      Placeholder="e.g. region filter on the sales page, SQL injection, contrast" Style="min-width: 320px;" Immediate="true" />
+        <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Search"
+                   Disabled="_busy">Search</MudButton>
+        @if (!string.IsNullOrWhiteSpace(_lastQuery))
+        {
+            <MudButton Variant="Variant.Text" OnClick="ClearAsync">Show all</MudButton>
+        }
+    </MudStack>
+</EditForm>
+
+@if (_search?.Error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-3" role="alert">@_search.Error</MudAlert>
+}
+
+@{ var pending = _suggestions.Count(s => s.Status == RuleSuggestionStatus.Pending); }
+@if (pending > 0)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+        @pending rule suggestion(s) from the Memory Curator are waiting for your review under <MudLink Href="memory?tab=suggestions">Rule suggestions</MudLink>.
+    </MudAlert>
+}
+
+<MudTabs Elevation="1" Rounded="true" TabPanelsClass="pa-4" ApplyEffectsToContainer="true" @bind-ActivePanelIndex="_tab">
+    <MudTabPanel Text="@($"Past runs ({_search?.Runs.Count ?? 0})")">
+        @if (_search is null || _search.Runs.Count == 0)
+        {
+            <MudText Typo="Typo.body2"><em>@(string.IsNullOrWhiteSpace(_lastQuery) ? "No approved runs indexed yet." : "No matching runs.")</em></MudText>
+        }
+        else
+        {
+            <MudTable Items="_search.Runs" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="Indexed past runs">
+                <HeaderContent>
+                    @if (!string.IsNullOrWhiteSpace(_lastQuery)) { <MudTh>Similarity</MudTh> }
+                    <MudTh>Item</MudTh>
+                    <MudTh>What was built and why</MudTh>
+                    <MudTh>Patterns and stack</MudTh>
+                    <MudTh>Files</MudTh>
+                    <MudTh>Completed</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    @if (!string.IsNullOrWhiteSpace(_lastQuery))
+                    {
+                        <MudTd DataLabel="Similarity">
+                            @context.Score.ToString("0.00")
+                            @if (DuplicateDetector.IsPotentialDuplicate(context.Score, Explorer.Options.DuplicateThreshold))
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Warning">Potential duplicate</MudChip>
+                            }
+                        </MudTd>
+                    }
+                    <MudTd DataLabel="Item"><MudLink Href="@($"runs/{context.Memory.RunId}")">@context.Memory.ItemId</MudLink><br />@context.Memory.Title</MudTd>
+                    <MudTd DataLabel="What was built and why">@context.Memory.Summary <em>@context.Memory.Rationale</em></MudTd>
+                    <MudTd DataLabel="Patterns and stack">
+                        @foreach (var tag in context.Memory.StackTags)
+                        {
+                            <MudChip T="string" Size="Size.Small">@tag</MudChip>
+                        }
+                        @if (context.Memory.ArchitecturePatterns.Count > 0)
+                        {
+                            <div>@string.Join("; ", context.Memory.ArchitecturePatterns)</div>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Files">@string.Join(", ", context.Memory.ModifiedFiles)</MudTd>
+                    <MudTd DataLabel="Completed">@context.Memory.CompletedUtc.ToLocalTime().ToString("g") by @context.Memory.ApprovedBy</MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+    </MudTabPanel>
+
+    <MudTabPanel Text="@($"Lessons learned ({_search?.Lessons.Count ?? 0})")">
+        @if (_search is null || _search.Lessons.Count == 0)
+        {
+            <MudText Typo="Typo.body2"><em>@(string.IsNullOrWhiteSpace(_lastQuery) ? "No lessons indexed yet." : "No matching lessons.")</em></MudText>
+        }
+        else
+        {
+            <MudTable Items="_search.Lessons" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="Lessons learned">
+                <HeaderContent>
+                    @if (!string.IsNullOrWhiteSpace(_lastQuery)) { <MudTh>Similarity</MudTh> }
+                    <MudTh>Category</MudTh>
+                    <MudTh>Lesson</MudTh>
+                    <MudTh>Resolution</MudTh>
+                    <MudTh>Source</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    @if (!string.IsNullOrWhiteSpace(_lastQuery)) { <MudTd DataLabel="Similarity">@context.Score.ToString("0.00")</MudTd> }
+                    <MudTd DataLabel="Category">
+                        <MudChip T="string" Size="Size.Small" Color="@MemoryContextPanel.LessonColor(context.Memory.Category)">@context.Memory.Category</MudChip>
+                        @if (context.Memory.Recurring)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">Recurring</MudChip>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Lesson"><strong>@context.Memory.Title</strong><br />@context.Memory.Problem
+                        @if (context.Memory.RuleIds.Count > 0) { <div><code>@string.Join(", ", context.Memory.RuleIds)</code></div> }
+                    </MudTd>
+                    <MudTd DataLabel="Resolution">@context.Memory.Resolution</MudTd>
+                    <MudTd DataLabel="Source"><MudLink Href="@($"runs/{context.Memory.RunId}")">@context.Memory.ItemId</MudLink> (PR @context.Memory.Outcome.ToString().ToLowerInvariant())</MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+    </MudTabPanel>
+
+    <MudTabPanel Text="@($"Rule suggestions ({pending} to review)")">
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+            Accepting or dismissing only records your decision. Nothing edits CLAUDE.md or .claude/rules/ automatically:
+            add an accepted bullet in a normal, reviewed change.
+        </MudAlert>
+        @if (_suggestions.Count == 0)
+        {
+            <MudText Typo="Typo.body2"><em>No rule suggestions yet.</em></MudText>
+        }
+        @foreach (var suggestion in _suggestions)
+        {
+            var current = suggestion;
+            <MudPaper Outlined="true" Elevation="0" Class="pa-3 mb-2">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="2">
+                    <MudText Typo="Typo.subtitle2" HtmlTag="h3">Add to <code>@current.TargetFile</code></MudText>
+                    <MudChip T="string" Size="Size.Small" Color="@SuggestionColor(current.Status)">@current.Status</MudChip>
+                    <MudText Typo="Typo.caption">from <MudLink Href="@($"runs/{current.RunId}")">@current.ItemId</MudLink></MudText>
+                </MudStack>
+                <pre class="json-block my-2">- @current.Bullet</pre>
+                <MudText Typo="Typo.body2">@current.Rationale</MudText>
+                @if (current.Status == RuleSuggestionStatus.Pending)
+                {
+                    <MudStack Row="true" Spacing="2" Class="mt-2">
+                        <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small" StartIcon="@Icons.Material.Filled.Check" Disabled="_busy"
+                                   aria-label="@($"Accept suggestion for {current.TargetFile}")" OnClick="@(() => DecideAsync(current.Id, accept: true))">Accept</MudButton>
+                        <MudButton Variant="Variant.Outlined" Color="Color.Default" Size="Size.Small" StartIcon="@Icons.Material.Filled.Close" Disabled="_busy"
+                                   aria-label="@($"Dismiss suggestion for {current.TargetFile}")" OnClick="@(() => DecideAsync(current.Id, accept: false))">Dismiss</MudButton>
+                    </MudStack>
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption">@current.Status by @current.DecidedBy on @current.DecidedUtc?.ToLocalTime().ToString("g")</MudText>
+                }
+            </MudPaper>
+        }
+    </MudTabPanel>
+
+    <MudTabPanel Text="@($"Curations ({_curations.Count})")">
+        @if (_curations.Count == 0)
+        {
+            <MudText Typo="Typo.body2"><em>No curations yet. The Memory Curator runs when a person approves or rejects a PR.</em></MudText>
+        }
+        else
+        {
+            <MudTable Items="_curations" Dense="true" Breakpoint="Breakpoint.Sm" aria-label="Memory curations">
+                <HeaderContent>
+                    <MudTh>Run</MudTh>
+                    <MudTh>Decision</MudTh>
+                    <MudTh>Status</MudTh>
+                    <MudTh>Indexed</MudTh>
+                    <MudTh>When</MudTh>
+                    <MudTh><span class="sr-only">Actions</span></MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="Run"><MudLink Href="@($"runs/{context.RunId}")">@context.ItemId</MudLink> #@context.Sequence</MudTd>
+                    <MudTd DataLabel="Decision">PR @context.Outcome.ToString().ToLowerInvariant() by @context.RequestedBy</MudTd>
+                    <MudTd DataLabel="Status">
+                        <MudChip T="string" Size="Size.Small" Color="@MemoryContextPanel.StatusColor(context.Status)">@context.Status</MudChip>
+                        @if (context.Error is not null) { <div class="mt-1">@context.Error</div> }
+                    </MudTd>
+                    <MudTd DataLabel="Indexed">@context.IndexedRuns run(s), @context.IndexedLessons lesson(s)</MudTd>
+                    <MudTd DataLabel="When">@context.CreatedUtc.ToLocalTime().ToString("g")</MudTd>
+                    <MudTd DataLabel="Actions">
+                        @if (context.Status == CurationStatus.Failed)
+                        {
+                            var id = context.Id;
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Replay" Disabled="_busy"
+                                       OnClick="@(() => RetryAsync(id))">Retry</MudButton>
+                        }
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+    </MudTabPanel>
+</MudTabs>
+
+@code {
+    private static readonly string[] Tabs = ["runs", "lessons", "suggestions", "curations"];
+
+    /// <summary>?q= runs a search on load; ?tab=lessons|suggestions|curations opens that tab (links from the run page).</summary>
+    [SupplyParameterFromQuery(Name = "q")] public string? Query { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+
+    private int _tab;
+    private MemoryStoreHealth? _health;
+    private MemorySearchResult? _search;
+    private IReadOnlyList<RuleSuggestionRecord> _suggestions = [];
+    private IReadOnlyList<MemoryCuration> _curations = [];
+    private string? _query;
+    private string? _lastQuery;
+    private bool _busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Notifier.RunChanged += OnRunChanged;
+        _tab = Math.Max(0, Array.IndexOf(Tabs, Tab?.ToLowerInvariant()));
+        _query = _lastQuery = string.IsNullOrWhiteSpace(Query) ? null : Query.Trim();
+        if (Explorer.Options.Enabled)
+        {
+            _health = await Explorer.CheckHealthAsync();
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _search = await Explorer.SearchAsync(_lastQuery);
+        _suggestions = await Explorer.GetRuleSuggestionsAsync();
+        _curations = await Explorer.GetCurationsAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        _busy = true;
+        _lastQuery = _query?.Trim();
+        try
+        {
+            _search = await Explorer.SearchAsync(_lastQuery);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ClearAsync()
+    {
+        _query = _lastQuery = null;
+        await SearchAsync();
+    }
+
+    private Task DecideAsync(Guid id, bool accept) => ActAsync(
+        () => Explorer.DecideRuleSuggestionAsync(id, accept, Environment.UserName),
+        accept ? "Accepted. Add the bullet to the file in a reviewed change." : "Dismissed.");
+
+    private Task RetryAsync(Guid id) => ActAsync(() => Explorer.RetryCurationAsync(id), "Curation queued again.");
+
+    private async Task ActAsync(Func<Task> action, string success)
+    {
+        _busy = true;
+        try
+        {
+            await action();
+            Snackbar.Add(success, Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            await LoadAsync();
+        }
+    }
+
+    private static Color SuggestionColor(RuleSuggestionStatus status) => status switch
+    {
+        RuleSuggestionStatus.Accepted => Color.Success,
+        RuleSuggestionStatus.Dismissed => Color.Default,
+        _ => Color.Warning,
+    };
+
+    private void OnRunChanged(object? sender, Guid runId) =>
+        _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+
+    public void Dispose() => Notifier.RunChanged -= OnRunChanged;
+}

@@ -1,6 +1,7 @@
 using Factory.Contracts.Artifacts;
 using Factory.Contracts.Validation;
 using Factory.Orchestrator.Configuration;
+using Factory.Orchestrator.Memory;
 using Microsoft.Extensions.Options;
 
 namespace Factory.Orchestrator.Agents;
@@ -36,6 +37,7 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
             ArtifactKind.QaReport => FactoryJson.Serialize(await WriteQaAuditAsync(invocation, cancellationToken).ConfigureAwait(false)),
             ArtifactKind.Review => FactoryJson.Serialize(SampleArtifacts.ScenarioReview(invocation.RunId, invocation.Attempt,
                 CategoryFor(invocation.AgentName), withCritical: rework && invocation.ReviewCycle == 0)),
+            ArtifactKind.CuratedMemory => FactoryJson.Serialize(await CurateAsync(invocation, cancellationToken).ConfigureAwait(false)),
             _ => throw new ArgumentOutOfRangeException(nameof(invocation)),
         };
 
@@ -102,6 +104,40 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
         return report;
     }
 
+    /// <summary>What the real curator agent does, without an LLM: distil the run folder's artifacts with <see cref="CuratedMemoryBuilder"/>.</summary>
+    private async Task<CuratedMemoryRecord> CurateAsync(AgentInvocation invocation, CancellationToken ct)
+    {
+        var dir = paths.RunDirectory(invocation.RunId);
+        var outcome = SimulatedCuratorPrompt.Outcome(invocation.Prompt);
+        return CuratedMemoryBuilder.Build(
+            invocation.RunId,
+            invocation.ItemId,
+            outcome,
+            await ReadAsync<IntakeArtifact>(dir, ArtifactKind.Intake, ct).ConfigureAwait(false),
+            await ReadAsync<PlanArtifact>(dir, ArtifactKind.Plan, ct).ConfigureAwait(false),
+            await ReadAsync<DevResultArtifact>(dir, ArtifactKind.DevResult, ct).ConfigureAwait(false),
+            await ReadAsync<ReworkInstructionsArtifact>(dir, ArtifactKind.ReworkInstructions, ct).ConfigureAwait(false),
+            SimulatedCuratorPrompt.HumanFeedback(invocation.Prompt));
+    }
+
+    private static async Task<T?> ReadAsync<T>(string runDirectory, ArtifactKind kind, CancellationToken ct) where T : class
+    {
+        var path = Path.Combine(runDirectory, kind.FileName());
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return FactoryJson.Deserialize<T>(await File.ReadAllTextAsync(path, ct).ConfigureAwait(false));
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
     private static ReviewCategory CategoryFor(string agentName) => agentName switch
     {
         _ when agentName.EndsWith("security", StringComparison.OrdinalIgnoreCase) => ReviewCategory.Security,
@@ -110,9 +146,71 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
     };
 }
 
+/// <summary>Reads the two facts the simulated curator needs back out of the curator prompt built by PromptBuilder.Curator.</summary>
+internal static class SimulatedCuratorPrompt
+{
+    public static CurationOutcome Outcome(string prompt) =>
+        prompt.Contains("Curation outcome: Rejected", StringComparison.Ordinal) ? CurationOutcome.Rejected : CurationOutcome.Approved;
+
+    public static string? HumanFeedback(string prompt)
+    {
+        const string heading = "Human feedback on this decision";
+        var start = prompt.IndexOf(heading, StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return null;
+        }
+
+        var open = prompt.IndexOf("```text", start, StringComparison.Ordinal);
+        var close = open < 0 ? -1 : prompt.IndexOf("```", open + 7, StringComparison.Ordinal);
+        if (open < 0 || close < 0)
+        {
+            return null;
+        }
+
+        var text = prompt[(open + 7)..close].Trim();
+        return text is "" or "(none)" ? null : text;
+    }
+}
+
 /// <summary>Valid example artifacts, shared by the simulated runner and the tests.</summary>
 public static class SampleArtifacts
 {
+    /// <summary>A curated record as the curator agent would return it after an approved PR with one security rework.</summary>
+    public static CuratedMemoryRecord CuratedMemory(Guid runId, string itemId, CurationOutcome outcome = CurationOutcome.Approved) => new()
+    {
+        RunId = runId.ToString("D"),
+        ItemId = itemId,
+        Outcome = outcome,
+        Title = $"{itemId}: region filter on the Sales page",
+        Summary = "Added a region filter to the Blazor Sales page, backed by a parameterised EF Core query on sales.SalesOrder.",
+        Rationale = "Sales managers need per-region totals; the filter reuses the existing page and query instead of a new report.",
+        ModifiedFiles = ["SampleApp/Components/Pages/Sales.razor"],
+        ArchitecturePatterns = ["EF Core through IDbContextFactory with parameterised queries"],
+        StackTags = [StackLayer.Blazor, StackLayer.Sql],
+        LessonsLearned =
+        [
+            new LessonLearned
+            {
+                Category = LessonCategory.Owasp,
+                Title = "SQL injection through FromSqlRaw interpolation",
+                Problem = "The first attempt built the region filter with string interpolation passed to FromSqlRaw.",
+                Resolution = "Use FromSql($\"... WHERE Region = {region}\") or a LINQ Where clause so the value is a parameter.",
+                Recurring = false,
+                RuleIds = ["OWASP-A03"],
+            },
+        ],
+        RuleSuggestions =
+        [
+            new RuleSuggestion
+            {
+                TargetFile = ".claude/rules/sql-efcore.md",
+                Bullet = "Filters from UI inputs go through LINQ or FromSql interpolation, never FromSqlRaw with $\"...\".",
+                Rationale = "A Critical OWASP-A03 finding cost a review cycle on this run.",
+            },
+        ],
+    };
+
     public static IntakeArtifact Intake(Guid runId, string itemId) => new()
     {
         RunId = runId.ToString("D"),

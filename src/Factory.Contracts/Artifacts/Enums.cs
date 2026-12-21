@@ -49,3 +49,12 @@ public enum ReworkTrigger { DevFailure, BuildVerification, QaFailure, ReviewCrit
 
 /// <summary>Who raised a rework item.</summary>
 public enum ReworkSource { Developer, Build, Qa, Codebase, Security, UiUx, Human }
+
+/// <summary>Which human PR decision a curation records. Only Approved runs enter factory_completed_runs.</summary>
+public enum CurationOutcome { Approved, Rejected }
+
+/// <summary>The stage pre-flight recall ran before.</summary>
+public enum MemoryRecallStage { Intake, Planning }
+
+/// <summary>What a lesson learned is about, so recall can surface recurring OWASP, ADA and SQL causes.</summary>
+public enum LessonCategory { HumanFeedback, Owasp, Accessibility, Sql, Codebase, Build, Qa }

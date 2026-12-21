@@ -38,6 +38,9 @@ public sealed class FactoryOptions
 
     /// <summary>Settings handed to the QA agent for the Playwright multi-device audit.</summary>
     public QaAuditOptions QaAudit { get; set; } = new();
+
+    /// <summary>Episodic memory: pre-flight recall, the post-approval curator, Qdrant and embeddings.</summary>
+    public Memory.MemoryOptions Memory { get; set; } = new();
 }
 
 public sealed class VerificationOptions

@@ -3,6 +3,7 @@ using Factory.Contracts.Validation;
 using Factory.Orchestrator.Agents;
 using Factory.Orchestrator.Configuration;
 using Factory.Orchestrator.Intake;
+using Factory.Orchestrator.Memory;
 using Factory.Orchestrator.Persistence;
 using Factory.Orchestrator.Workflow;
 using Microsoft.EntityFrameworkCore;
@@ -61,6 +62,8 @@ public static class ServiceCollectionExtensions
                 ? new NoopWorkspaceVerifier()
                 : sp.GetRequiredService<CommandWorkspaceVerifier>());
 
+        AddEpisodicMemory(services);
+
         services.AddSingleton<IRunQueue, ChannelRunQueue>();
         services.AddSingleton<IRunNotifier, RunNotifier>();
         services.AddSingleton<IWorkflowEngine, WorkflowEngine>();
@@ -68,6 +71,46 @@ public static class ServiceCollectionExtensions
 
         services.AddHostedService<DatabaseMigrator>();
         services.AddHostedService<WorkflowWorker>();
+        services.AddHostedService<MemoryCurationWorker>();
         return services;
+    }
+
+    /// <summary>Embedder, vector store (Qdrant or in-memory), pre-flight recall, the curator and its queue.</summary>
+    private static void AddEpisodicMemory(IServiceCollection services)
+    {
+        services.AddHttpClient(nameof(QdrantMemoryStore));
+        services.AddHttpClient(nameof(HttpEmbeddingService));
+
+        services.TryAddSingleton<IEmbeddingService>(sp =>
+        {
+            var embedding = sp.GetRequiredService<IOptions<FactoryOptions>>().Value.Memory.Embedding;
+            return embedding.Provider == EmbeddingProvider.Local
+                ? new LocalHashingEmbeddingService(embedding.Dimensions ?? LocalHashingEmbeddingService.DefaultDimensions)
+                : new HttpEmbeddingService(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(HttpEmbeddingService)), embedding);
+        });
+
+        services.TryAddSingleton<IMemoryStore>(sp =>
+        {
+            var memory = sp.GetRequiredService<IOptions<FactoryOptions>>().Value.Memory;
+            if (memory.Store == MemoryStoreKind.InMemory)
+            {
+                var file = string.IsNullOrWhiteSpace(memory.InMemoryFilePath)
+                    ? null
+                    : Path.IsPathRooted(memory.InMemoryFilePath)
+                        ? memory.InMemoryFilePath
+                        : Path.Combine(sp.GetRequiredService<FactoryPaths>().RepositoryRoot, memory.InMemoryFilePath);
+                return new InMemoryMemoryStore(file);
+            }
+
+            return new QdrantMemoryStore(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(QdrantMemoryStore)), memory.Qdrant);
+        });
+
+        services.TryAddSingleton<IMemoryRecall>(sp =>
+            sp.GetRequiredService<IOptions<FactoryOptions>>().Value.Memory.Enabled
+                ? ActivatorUtilities.CreateInstance<MemoryRecallService>(sp)
+                : new NullMemoryRecall());
+        services.TryAddSingleton<IMemoryCurationQueue, ChannelMemoryCurationQueue>();
+        services.TryAddSingleton<IMemoryCurator, MemoryCurator>();
+        services.TryAddSingleton<MemoryExplorer>();
     }
 }

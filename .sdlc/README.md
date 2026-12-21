@@ -10,6 +10,7 @@
 
 | File | Producer | Schema |
 | --- | --- | --- |
+| `00_memory_context.json` | orchestrator, pre-flight recall from Qdrant before Intake (refreshed before Planning) | `schemas/00_memory_context.schema.json` |
 | `01_intake.json` | intake agent | `schemas/01_intake.schema.json` |
 | `02_plan.json` | planner agent | `schemas/02_plan.schema.json` |
 | `03_dev_result.json` | developer agent | `schemas/03_dev_result.schema.json` |
@@ -17,3 +18,4 @@
 | `05_review_codebase.json`, `05_review_security.json`, `05_review_uiux.json` | one reviewer each, in parallel | `schemas/05_review.schema.json` |
 | `05_combined_review.json` | orchestrator (fan-in of the three reviews) | `schemas/05_review.schema.json` |
 | `rework_instructions.json` | orchestrator, whenever work goes back to the developer (cumulative history) | `schemas/06_rework_instructions.schema.json` |
+| `06_curated_memory.json` (+ `06_curated_memory_<approved\|rejected>_<n>.json`) | curator agent, after a human approves or rejects the PR | `schemas/06_curated_memory.schema.json` |

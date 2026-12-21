@@ -14,6 +14,9 @@ public static class AgentCatalog
     public const string SecurityReviewer = "reviewer-security";
     public const string UiUxReviewer = "reviewer-uiux";
 
+    /// <summary>Runs after a human PR decision (not a workflow stage); returns 06_curated_memory.json.</summary>
+    public const string Curator = "curator";
+
     public static IReadOnlyList<(string Agent, ReviewCategory Category)> Reviewers { get; } =
     [
         (CodebaseReviewer, ReviewCategory.Codebase),
