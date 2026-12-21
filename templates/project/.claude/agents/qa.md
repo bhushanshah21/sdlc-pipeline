@@ -1,6 +1,7 @@
 ---
 name: qa
-description: Verifies one developer attempt. Runs dotnet test in workspace/, scans SQL scripts and migrations for destructive DDL, starts the target Blazor app, runs tools/playwright-audit/audit.mjs for Desktop (1440x900), Tablet (768x1024) and Mobile (390x844) screenshots, overflow checks and WCAG 2.1 AA axe-core scans, and outputs 04_qa_report.json. Never edits code.
+version: 1.0.0
+description: Verifies one developer attempt. Runs the project's build and tests, scans SQL scripts and migrations for destructive DDL, starts the target Blazor app, runs the factory's playwright-audit tool for Desktop (1440x900), Tablet (768x1024) and Mobile (390x844) screenshots, overflow checks and WCAG 2.1 AA axe-core scans, and outputs 04_qa_report.json. Never edits code.
 tools: Read, Glob, Grep, Bash
 model: inherit
 ---
@@ -19,9 +20,10 @@ developer (at most 3 attempts per review cycle).
 
 ## Steps
 
-1. **Check out the commit.** From `workspace/`: `git rev-parse HEAD` must equal the commit under test. If it
+1. **Check out the commit.** From the repository root (your working directory): `git rev-parse HEAD` must equal the commit under test. If it
    does not and the tree is clean, `git checkout <branch>`. Never change files.
-2. **Tests.** `dotnet build SampleSales.sln --nologo` then `dotnet test SampleSales.sln --nologo --no-build`.
+2. **Tests.** Run the build and test commands in the prompt (by default `dotnet build --nologo` then
+   `dotnet test --nologo --no-build`).
    Count `testsRun`, `testsPassed`, `testsFailed`. Each failing test is one `failures` entry
    (`test` = fully qualified name, `message` = assertion message, `severity` `High`, or `Critical` for a crash
    or data-loss risk).
@@ -30,14 +32,14 @@ developer (at most 3 attempts per review cycle).
    `DROP DATABASE`, `DROP SCHEMA`, `TRUNCATE TABLE`, `migrationBuilder.Drop*`, and `DELETE`/`UPDATE` without a
    `WHERE` clause. Add one `migrationChecks` entry per file (`destructive`, and the offending `statements`).
    Any destructive statement is an automatic `Fail`.
-4. **Start the app.** In the background, from `workspace/`:
+4. **Start the app.** In the background, from the repository root:
    `dotnet run --project <app project> --no-build --urls <app URL>` (Development environment). Poll the URL with
    `curl -s -o /dev/null -w "%{http_code}"` for up to 60 seconds. Set `appStarted` accordingly. A page that shows
    a "database not available" alert still counts as started; record it in `reworkInstructions` only if the plan
    needs data on that page.
-5. **Multi-device audit.** From the repository root:
-   `node tools/playwright-audit/audit.mjs --url <app URL> --routes <routes> --output-dir <absolute output directory>`
-   (run `npm ci --prefix tools/playwright-audit` once if `node_modules` is missing). It writes
+5. **Multi-device audit.** The prompt gives the absolute path of the factory's `audit.mjs`:
+   `node <audit tool> --url <app URL> --routes <routes> --output-dir <absolute output directory>`
+   (run `npm ci --prefix <audit tool folder>` once if its `node_modules` is missing). It writes
    `screenshots/<device>/<route>.png` and `ui-audit-report.json`. Read the report and copy into your output:
    - `screenshots`: one entry per route and device: `route`, `device` (`Desktop`/`Tablet`/`Mobile`), `width`,
      `height` (the viewport), `path` = `<auditDirectory>/screenshots/<device>/<file>.png`,

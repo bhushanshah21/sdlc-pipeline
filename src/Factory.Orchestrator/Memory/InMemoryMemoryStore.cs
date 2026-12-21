@@ -64,13 +64,18 @@ public sealed class InMemoryMemoryStore : IMemoryStore
         return Task.CompletedTask;
     }
 
-    public Task<IReadOnlyList<MemoryHit>> SearchAsync(MemoryCollection collection, string vectorName, float[] vector, int limit, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<MemoryHit>> SearchAsync(MemoryCollection collection, string vectorName, float[] vector, int limit, CancellationToken cancellationToken) =>
+        SearchAsync(collection, vectorName, vector, limit, null, cancellationToken);
+
+    public Task<IReadOnlyList<MemoryHit>> SearchAsync(MemoryCollection collection, string vectorName, float[] vector, int limit, MemoryFilter? filter,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(vector);
         lock (_gate)
         {
             IReadOnlyList<MemoryHit> hits = _points[collection].Values
                 .Where(p => p.Vectors.TryGetValue(vectorName, out var v) && v.Length == vector.Length)
+                .Where(p => filter is null || filter.Matches(p.Payload))
                 .Select(p => new MemoryHit(p.Id, Cosine(vector, p.Vectors[vectorName]), (JsonObject)p.Payload.DeepClone()))
                 .OrderByDescending(h => h.Score)
                 .ThenBy(h => h.Id)
@@ -80,11 +85,15 @@ public sealed class InMemoryMemoryStore : IMemoryStore
         }
     }
 
-    public Task<IReadOnlyList<MemoryHit>> ListAsync(MemoryCollection collection, int limit, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<MemoryHit>> ListAsync(MemoryCollection collection, int limit, CancellationToken cancellationToken) =>
+        ListAsync(collection, limit, null, cancellationToken);
+
+    public Task<IReadOnlyList<MemoryHit>> ListAsync(MemoryCollection collection, int limit, MemoryFilter? filter, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
             IReadOnlyList<MemoryHit> hits = _points[collection].Values
+                .Where(p => filter is null || filter.Matches(p.Payload))
                 .Select(p => new MemoryHit(p.Id, 1.0, (JsonObject)p.Payload.DeepClone()))
                 .Take(Math.Max(1, limit))
                 .ToList();

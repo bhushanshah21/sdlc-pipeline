@@ -1,0 +1,275 @@
+@page "/projects/{ProjectId:guid}"
+@using Factory.Orchestrator.Projects
+@inject ProjectRegistry Registry
+@inject WorkflowQueries Queries
+@inject ISnackbar Snackbar
+
+<PageTitle>@(_project?.Name ?? "Project") · Enterprise Factory</PageTitle>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4" role="alert">@_error</MudAlert>
+}
+
+@if (_project is not null)
+{
+    <MudBreadcrumbs Items="@([new BreadcrumbItem("Projects", href: "projects"), new BreadcrumbItem(_project.Name, href: null, disabled: true)])" />
+    <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="2" Class="mb-2">
+        <MudText Typo="Typo.h4" HtmlTag="h1">@_project.Name</MudText>
+        @if (_project.IsArchived)
+        {
+            <MudChip T="string" Color="Color.Default">Archived</MudChip>
+        }
+        <MudButton Variant="Variant.Text" Href="@($"?project={Uri.EscapeDataString(_project.Key)}")">Backlog</MudButton>
+        <MudButton Variant="Variant.Text" Href="@($"pipeline?project={_project.Id}")">Runs</MudButton>
+    </MudStack>
+    <MudText Typo="Typo.body2" Class="mb-4"><code>@_project.LocalPath</code>@(_project.GitHubRepository is null ? "" : $" · {_project.GitHubRepository} ({_project.DefaultBranch})")</MudText>
+
+    <MudTabs Elevation="1" Rounded="true" TabPanelsClass="pa-4" ApplyEffectsToContainer="true">
+        <MudTabPanel Text="@($"Agents and files{(_report is null ? "" : _report.UpgradesAvailable + _report.LocalChanges > 0 ? " (!)" : "")}")">
+            @if (_report is null)
+            {
+                <MudProgressCircular Indeterminate="true" aria-label="Checking the project's files" />
+            }
+            else
+            {
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    This factory: <strong>@FactoryVersion.Current</strong>.
+                    @if (_report.Manifest is null)
+                    {
+                        <span>Not installed in this repository yet.</span>
+                    }
+                    else
+                    {
+                        <span>Installed or last upgraded by factory <strong>@_report.Manifest.FactoryVersion</strong> on @_report.Manifest.UpdatedUtc.ToLocalTime().ToString("g").</span>
+                    }
+                    @_report.UpgradesAvailable update(s) available, @_report.LocalChanges file(s) changed locally.
+                </MudText>
+
+                @if (_report.Manifest is null)
+                {
+                    <MudAlert Severity="Severity.Info" Class="mb-3">
+                        Installing copies <code>CLAUDE.md</code>, <code>.claude/agents</code>, <code>.claude/rules</code>, <code>.sdlc/schemas</code> and
+                        <code>backlog/README.md</code> into the repository, adds <code>.sdlc/runs/</code> to <code>.gitignore</code>, creates a
+                        <code>PROJECT.md</code> stub for your own notes and writes <code>.factory/manifest.json</code>. Files the repository already has are
+                        kept unless you choose to replace them. Commit the result in the project repository.
+                    </MudAlert>
+                    <MudSwitch T="bool" @bind-Value="_overwrite" Color="Color.Warning" Label="Replace files the repository already has at the same paths" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Download" Class="mt-2"
+                               Disabled="_busy" OnClick="InstallAsync">Install factory files</MudButton>
+                }
+                else
+                {
+                    <MudTable Items="_report.Assets" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="Factory files in this project">
+                        <HeaderContent>
+                            <MudTh><span class="sr-only">Select</span></MudTh>
+                            <MudTh>File</MudTh>
+                            <MudTh>Installed</MudTh>
+                            <MudTh>Factory</MudTh>
+                            <MudTh>Status</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="Select">
+                                @if (context.CanUpgrade || context.Status == AssetStatus.RemovedFromFactory)
+                                {
+                                    <MudCheckBox T="bool" Value="@_selected.Contains(context.Path)" ValueChanged="@(v => Toggle(context.Path, v))"
+                                                 aria-label="@($"Select {context.Path}")" Dense="true" />
+                                }
+                            </MudTd>
+                            <MudTd DataLabel="File"><code>@context.Path</code></MudTd>
+                            <MudTd DataLabel="Installed">@(context.InstalledVersion ?? (context.ManifestSha256 is null ? "" : "—"))</MudTd>
+                            <MudTd DataLabel="Factory">@(context.FactoryVersion ?? (context.FactorySha256 is null ? "" : "—"))</MudTd>
+                            <MudTd DataLabel="Status"><MudChip T="string" Size="Size.Small" Color="@StatusColor(context.Status)">@StatusText(context.Status)</MudChip></MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="2" Class="mt-3">
+                        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="SelectUpdates">Select available updates</MudButton>
+                        <MudSwitch T="bool" @bind-Value="_overwrite" Color="Color.Warning" Label="Overwrite local changes in selected files" />
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Upgrade"
+                                   Disabled="@(_busy || _selected.Count == 0)" OnClick="UpgradeAsync">Upgrade selected (@_selected.Count)</MudButton>
+                    </MudStack>
+                    <MudText Typo="Typo.caption" HtmlTag="div" Class="mt-1">
+                        Nothing changes until you upgrade. Upgrading writes the files and the manifest in the working tree; review and commit them in the project.
+                    </MudText>
+                }
+
+                @if (_lastChanges.Count > 0)
+                {
+                    <MudAlert Severity="Severity.Success" Class="mt-3">
+                        <ul>
+                            @foreach (var change in _lastChanges.Where(c => c.Action != AssetAction.Unchanged))
+                            {
+                                <li><code>@change.Path</code>: @change.Action@(change.Reason is null ? "" : $" ({change.Reason})")</li>
+                            }
+                        </ul>
+                    </MudAlert>
+                }
+            }
+        </MudTabPanel>
+        <MudTabPanel Text="Settings">
+            <ProjectForm Model="_model" Busy="_busy" SubmitText="Save settings" OnSubmit="SaveAsync" OnDetect="DetectAsync" />
+            <MudDivider Class="my-4" />
+            <MudButton Variant="Variant.Outlined" Color="@(_project.IsArchived ? Color.Primary : Color.Default)" Disabled="_busy" OnClick="ToggleArchiveAsync">
+                @(_project.IsArchived ? "Restore project" : "Archive project")
+            </MudButton>
+            <MudText Typo="Typo.caption" HtmlTag="div" Class="mt-1">Archiving hides the project and stops new runs. Its runs and repository are kept.</MudText>
+        </MudTabPanel>
+        <MudTabPanel Text="@($"Recent runs ({_runs.Count})")">
+            <MudSimpleTable Dense="true" aria-label="Recent runs of this project">
+                <thead><tr><th scope="col">Item</th><th scope="col">Stage</th><th scope="col">Pull request</th><th scope="col">Updated</th></tr></thead>
+                <tbody>
+                    @foreach (var run in _runs)
+                    {
+                        <tr>
+                            <td><MudLink Href="@($"runs/{run.Id}")">@run.ItemId: @run.ItemTitle</MudLink></td>
+                            <td><StageChip Stage="run.Stage" /></td>
+                            <td>@if (run.PullRequestUrl is not null) { <MudLink Href="@run.PullRequestUrl" Target="_blank">Open</MudLink> }</td>
+                            <td>@run.UpdatedUtc.ToLocalTime().ToString("g")</td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        </MudTabPanel>
+    </MudTabs>
+}
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+
+    private FactoryProject? _project;
+    private ProjectAssetReport? _report;
+    private ProjectFormModel _model = new();
+    private IReadOnlyList<RunSummary> _runs = [];
+    private readonly HashSet<string> _selected = new(StringComparer.Ordinal);
+    private IReadOnlyList<AssetChange> _lastChanges = [];
+    private bool _overwrite;
+    private bool _busy;
+    private string? _error;
+
+    protected override async Task OnParametersSetAsync() => await LoadAsync(resetForm: true);
+
+    private async Task LoadAsync(bool resetForm = false)
+    {
+        try
+        {
+            _project = await Registry.GetAsync(ProjectId);
+            if (_project is null)
+            {
+                _error = $"Project {ProjectId} is not registered.";
+                return;
+            }
+
+            if (resetForm)
+            {
+                _model = ProjectFormModel.From(_project);
+            }
+
+            _runs = await Queries.GetRunsAsync(ProjectId, 20);
+            _error = null;
+            _report = await Registry.InspectAsync(ProjectId);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not read the project: {ex.Message}";
+        }
+    }
+
+    private void Toggle(string path, bool selected)
+    {
+        if (selected)
+        {
+            _selected.Add(path);
+        }
+        else
+        {
+            _selected.Remove(path);
+        }
+    }
+
+    private void SelectUpdates()
+    {
+        foreach (var asset in _report?.Assets.Where(a => a.Status is AssetStatus.UpdateAvailable or AssetStatus.NotInstalled or AssetStatus.Missing) ?? [])
+        {
+            _selected.Add(asset.Path);
+        }
+    }
+
+    private Task InstallAsync() => ActAsync(async () =>
+    {
+        var result = await Registry.InstallAsync(ProjectId, _overwrite);
+        _lastChanges = result.Changes;
+        return $"Installed: {result.Written} file(s) written, {result.Skipped.Count()} kept. Commit them in the project repository.";
+    });
+
+    private Task UpgradeAsync() => ActAsync(async () =>
+    {
+        var result = await Registry.UpgradeAsync(ProjectId, _selected.ToList(), _overwrite);
+        _lastChanges = result.Changes;
+        _selected.Clear();
+        return $"Upgraded {result.Written} file(s); {result.Skipped.Count()} skipped.";
+    });
+
+    private Task SaveAsync() => ActAsync(async () =>
+    {
+        await Registry.UpdateAsync(ProjectId, _model.ToRegistration());
+        return "Settings saved.";
+    }, resetForm: true);
+
+    private Task ToggleArchiveAsync() => ActAsync(async () =>
+    {
+        await Registry.SetArchivedAsync(ProjectId, !_project!.IsArchived);
+        return _project.IsArchived ? "Project restored." : "Project archived.";
+    });
+
+    private async Task DetectAsync()
+    {
+        var info = await Registry.DetectGitAsync(_model.LocalPath ?? "", _model.GitRemoteName);
+        _model.GitHubRepository = info.GitHubRepository ?? _model.GitHubRepository;
+        _model.DefaultBranch = info.DefaultBranch ?? _model.DefaultBranch;
+        Snackbar.Add(info.IsRepository ? $"Read from git: {info.GitHubRepository ?? "no GitHub remote"}." : "That folder is not a git repository.", Severity.Info);
+    }
+
+    private async Task ActAsync(Func<Task<string>> action, bool resetForm = false)
+    {
+        _busy = true;
+        try
+        {
+            Snackbar.Add(await action(), Severity.Success);
+        }
+        catch (ProjectValidationException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException or KeyNotFoundException)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            await LoadAsync(resetForm);
+        }
+    }
+
+    private static string StatusText(AssetStatus status) => status switch
+    {
+        AssetStatus.UpToDate => "Up to date",
+        AssetStatus.UpdateAvailable => "Update available",
+        AssetStatus.ChangedLocally => "Changed locally",
+        AssetStatus.ChangedLocallyAndUpdateAvailable => "Changed locally, update available",
+        AssetStatus.Missing => "Deleted from the project",
+        AssetStatus.NotInstalled => "New in the factory",
+        AssetStatus.Conflict => "Project has its own file",
+        AssetStatus.RemovedFromFactory => "No longer in the factory",
+        _ => status.ToString(),
+    };
+
+    private static Color StatusColor(AssetStatus status) => status switch
+    {
+        AssetStatus.UpToDate => Color.Success,
+        AssetStatus.UpdateAvailable or AssetStatus.NotInstalled or AssetStatus.Missing => Color.Info,
+        AssetStatus.ChangedLocally or AssetStatus.Conflict => Color.Warning,
+        AssetStatus.ChangedLocallyAndUpdateAvailable => Color.Error,
+        _ => Color.Default,
+    };
+}

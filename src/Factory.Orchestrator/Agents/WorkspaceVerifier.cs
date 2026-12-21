@@ -10,39 +10,44 @@ public sealed record WorkspaceVerification(bool Succeeded, string Command, strin
     public static WorkspaceVerification Skipped { get; } = new(true, "", "");
 }
 
+/// <summary>Where to verify, and with which commands (null uses Factory:Verification:Commands).</summary>
+public sealed record WorkspaceTarget(string WorkingDirectory, IReadOnlyList<string>? Commands = null);
+
 /// <summary>
 /// Independently re-checks what the developer agent claims: after a reported success the orchestrator
 /// runs the configured build and test commands in workspace/ and treats a failure like a failed attempt.
 /// </summary>
 public interface IWorkspaceVerifier
 {
-    Task<WorkspaceVerification> VerifyAsync(Guid runId, CancellationToken cancellationToken);
+    Task<WorkspaceVerification> VerifyAsync(Guid runId, WorkspaceTarget target, CancellationToken cancellationToken);
 }
 
 /// <summary>Used in Simulated mode and in tests: trusts the developer's report.</summary>
 public sealed class NoopWorkspaceVerifier : IWorkspaceVerifier
 {
-    public Task<WorkspaceVerification> VerifyAsync(Guid runId, CancellationToken cancellationToken) =>
+    public Task<WorkspaceVerification> VerifyAsync(Guid runId, WorkspaceTarget target, CancellationToken cancellationToken) =>
         Task.FromResult(WorkspaceVerification.Skipped);
 }
 
 /// <summary>Runs each <see cref="VerificationOptions.Commands"/> entry (no shell) and stops at the first failure.</summary>
-public sealed class CommandWorkspaceVerifier(IProcessRunner processRunner, FactoryPaths paths, IOptions<FactoryOptions> options) : IWorkspaceVerifier
+public sealed class CommandWorkspaceVerifier(IProcessRunner processRunner, IOptions<FactoryOptions> options) : IWorkspaceVerifier
 {
     private const int MaxOutputChars = 12_000;
 
-    public async Task<WorkspaceVerification> VerifyAsync(Guid runId, CancellationToken cancellationToken)
+    public async Task<WorkspaceVerification> VerifyAsync(Guid runId, WorkspaceTarget target, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(target);
         var settings = options.Value.Verification;
-        if (!settings.Enabled || settings.Commands.Count == 0)
+        var commands = target.Commands ?? settings.Commands;
+        if (!settings.Enabled || commands.Count == 0)
         {
             return WorkspaceVerification.Skipped;
         }
 
-        foreach (var commandLine in settings.Commands.Where(c => !string.IsNullOrWhiteSpace(c)))
+        foreach (var commandLine in commands.Where(c => !string.IsNullOrWhiteSpace(c)))
         {
             var parts = commandLine.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var spec = new ProcessSpec(parts[0], parts[1..], paths.WorkspaceDirectory, null,
+            var spec = new ProcessSpec(parts[0], parts[1..], target.WorkingDirectory, null,
                 TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)));
             ProcessResult result;
             try
@@ -65,7 +70,7 @@ public sealed class CommandWorkspaceVerifier(IProcessRunner processRunner, Facto
             }
         }
 
-        return new WorkspaceVerification(true, string.Join(" && ", settings.Commands), "");
+        return new WorkspaceVerification(true, string.Join(" && ", commands), "");
     }
 
     /// <summary>Keeps compiler errors and failed-test lines; falls back to the tail of the output.</summary>

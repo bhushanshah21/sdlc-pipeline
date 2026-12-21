@@ -20,6 +20,10 @@ public enum MemoryCollection
 public sealed record CompletedRunMemory
 {
     public required string RunId { get; init; }
+
+    /// <summary>Key of the project the run belongs to; recall only returns runs of the same project. Null for older points.</summary>
+    public string? ProjectKey { get; init; }
+
     public required string ItemId { get; init; }
     public required string Title { get; init; }
     public required string Summary { get; init; }
@@ -50,6 +54,10 @@ public sealed record LessonMemory
 {
     public required string LessonId { get; init; }
     public required string RunId { get; init; }
+
+    /// <summary>Key of the project the lesson was learned in. Lessons in Memory:SharedLessonCategories are also recalled by other projects.</summary>
+    public string? ProjectKey { get; init; }
+
     public required string ItemId { get; init; }
 
     /// <summary>Approved: the fix was verified by a human approving the PR. Rejected: the human's note on a rejected PR.</summary>

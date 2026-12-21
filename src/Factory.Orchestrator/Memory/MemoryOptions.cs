@@ -28,6 +28,12 @@ public sealed class MemoryOptions
     /// <summary>Hits below this score are dropped from the memory context (0 keeps the top N whatever the score).</summary>
     public double MinRelevanceScore { get; set; }
 
+    /// <summary>
+    /// Lesson categories that count as general lessons: recalled by every project whose IncludeSharedLessons is on, not only the
+    /// project that learned them. Completed runs are never shared across projects.
+    /// </summary>
+    public List<string> SharedLessonCategories { get; set; } = ["Owasp", "Accessibility", "Sql"];
+
     /// <summary>Run the curator when a human approves a PR (indexes the run and its lessons).</summary>
     public bool CurateOnApproval { get; set; } = true;
 

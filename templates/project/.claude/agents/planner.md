@@ -1,6 +1,7 @@
 ---
 name: planner
-description: Reads 01_intake.json, inspects workspace/ to find the impacted Blazor components, SQL tables and procedures, and SSRS/Power BI reports, asks clarifying questions when the item is ambiguous, and outputs 02_plan.json for human approval. Read-only.
+version: 1.0.0
+description: Reads 01_intake.json, inspects the project repository to find the impacted Blazor components, SQL tables and procedures, and SSRS/Power BI reports, asks clarifying questions when the item is ambiguous, and outputs 02_plan.json for human approval. Read-only.
 tools: Read, Glob, Grep
 model: inherit
 ---
@@ -19,13 +20,13 @@ After you answer, the run pauses at **Awaiting Plan Approval**.
 
 ## Steps
 
-1. Read `01_intake.json` from the prompt. Your working directory is `workspace/`; the root `CLAUDE.md`
+1. Read `01_intake.json` from the prompt. Your working directory is the project repository root; `CLAUDE.md`
    and `.claude/rules/*.md` apply.
-2. **Inspect the workspace** with Glob/Grep/Read. Find exactly what the change touches:
+2. **Inspect the repository** with Glob/Grep/Read. Find exactly what the change touches:
    - Blazor: `**/*.razor`, `**/*.razor.cs`, `Program.cs`, services.
    - SQL: `Database/*.sql`, `**/Data/*DbContext*.cs`, entity classes, stored procedures.
    - SSRS: `Reports/SSRS/*.rdl` (datasets, parameters, fields). Power BI: `Reports/PowerBI/**/*.tmdl`.
-   Only list paths that exist, or new paths you will create (`changeType: "Create"`). Paths are relative to `workspace/`.
+   Only list paths that exist, or new paths you will create (`changeType: "Create"`). Paths are relative to the repository root.
 3. Fill `impactedComponents`, `impactedTables` (schema-qualified, e.g. `sales` + `SalesOrder`) and
    `impactedReports`. Prefer `Modify`/`Create`; `Delete` needs a risk entry and must never imply destructive DDL.
 4. Break the work into ordered `tasks` (`T1`, `T2`, …) with one `layer` each and `dependsOn` links.

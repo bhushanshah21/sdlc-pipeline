@@ -4,6 +4,7 @@
 @inject MemoryExplorer Explorer
 @inject IRunNotifier Notifier
 @inject ISnackbar Snackbar
+@inject Factory.Orchestrator.Projects.ProjectRegistry Registry
 
 <PageTitle>Memory &amp; Lessons Learned · Enterprise Factory</PageTitle>
 
@@ -42,6 +43,13 @@
 
 <EditForm Model="this" OnSubmit="SearchAsync" FormName="memory-search">
     <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
+        <MudSelect T="string" @bind-Value="_projectKey" Label="Project" Variant="Variant.Outlined" Dense="true" Clearable="true"
+                   Placeholder="All projects" Style="min-width: 200px;" aria-label="Project memory to show">
+            @foreach (var project in _projects)
+            {
+                <MudSelectItem T="string" Value="@project.Key">@project.Name</MudSelectItem>
+            }
+        </MudSelect>
         <MudTextField T="string" @bind-Value="_query" Label="Search past runs and lessons" Variant="Variant.Outlined"
                       Placeholder="e.g. region filter on the sales page, SQL injection, contrast" Style="min-width: 320px;" Immediate="true" />
         <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Search"
@@ -239,12 +247,18 @@
     private string? _query;
     private string? _lastQuery;
     private bool _busy;
+    private string? _projectKey;
+    private IReadOnlyList<Factory.Orchestrator.Projects.FactoryProject> _projects = [];
+
+    [SupplyParameterFromQuery(Name = "project")] public string? ProjectQuery { get; set; }
 
     protected override async Task OnInitializedAsync()
     {
         Notifier.RunChanged += OnRunChanged;
         _tab = Math.Max(0, Array.IndexOf(Tabs, Tab?.ToLowerInvariant()));
         _query = _lastQuery = string.IsNullOrWhiteSpace(Query) ? null : Query.Trim();
+        _projectKey = string.IsNullOrWhiteSpace(ProjectQuery) ? null : ProjectQuery;
+        _projects = await Registry.ListAsync(includeArchived: true);
         if (Explorer.Options.Enabled)
         {
             _health = await Explorer.CheckHealthAsync();
@@ -255,7 +269,7 @@
 
     private async Task LoadAsync()
     {
-        _search = await Explorer.SearchAsync(_lastQuery);
+        _search = await Explorer.SearchAsync(_lastQuery, _projectKey);
         _suggestions = await Explorer.GetRuleSuggestionsAsync();
         _curations = await Explorer.GetCurationsAsync();
     }
@@ -266,7 +280,7 @@
         _lastQuery = _query?.Trim();
         try
         {
-            _search = await Explorer.SearchAsync(_lastQuery);
+            _search = await Explorer.SearchAsync(_lastQuery, _projectKey);
         }
         finally
         {

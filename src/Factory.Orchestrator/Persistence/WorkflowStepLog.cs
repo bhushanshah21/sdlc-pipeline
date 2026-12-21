@@ -29,6 +29,12 @@ public sealed class WorkflowStepLog
     /// <summary>Agent name (intake, planner, developer...), or null for human/system entries.</summary>
     public string? AgentName { get; set; }
 
+    /// <summary>The agent file's declared version when it ran (frontmatter "version:").</summary>
+    public string? AgentVersion { get; set; }
+
+    /// <summary>SHA-256 of the agent file when it ran (LF-normalised), so edited copies are traceable.</summary>
+    public string? AgentSha256 { get; set; }
+
     /// <summary>Who or what produced the entry: "system", "agent" or the dashboard user.</summary>
     public required string Actor { get; set; }
 

@@ -3,8 +3,10 @@
 - `schemas/` – JSON Schemas (draft 2020-12) for every agent hand-off. They are embedded into
   `Factory.Contracts` at build time and passed to `claude --json-schema`, so the agents, the
   validator and the C# DTOs share one definition. Tests fail if the DTOs drift from the schemas.
-- `runs/<runId>/` – validated artifacts written by the orchestrator (`01_intake.json` …
-  `05_combined_review.json`, `rework_instructions.json`) and the QA audit folders
+- `schemas/` is also copied into every registered project (`<project>/.sdlc/schemas/`) when the factory files are installed.
+- `runs/<runId>/` – since Step 4 this lives in each **project** repository (`<project>/.sdlc/runs/`, git-ignored there);
+  the factory's own `runs/` only holds runs from before projects existed. Validated artifacts written by the orchestrator (`01_intake.json` …
+  `05_combined_review.json`, `rework_instructions.json`, `run_versions.json`) and the QA audit folders
   (`qa/cycle-<n>-attempt-<n>/screenshots/<device>/*.png` + `ui-audit-report.json`). The Intake Agent reads
   earlier runs here to detect duplicate work. Run folders are git-ignored.
 

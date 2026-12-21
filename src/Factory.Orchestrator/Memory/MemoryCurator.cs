@@ -5,6 +5,7 @@ using Factory.Contracts.Validation;
 using Factory.Orchestrator.Agents;
 using Factory.Orchestrator.Configuration;
 using Factory.Orchestrator.Persistence;
+using Factory.Orchestrator.Projects;
 using Factory.Orchestrator.Workflow;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -34,10 +35,10 @@ public sealed partial class MemoryCurator : IMemoryCurator
     private readonly IEmbeddingService _embedder;
     private readonly IMemoryStore _store;
     private readonly IRunNotifier _notifier;
-    private readonly FactoryPaths _paths;
     private readonly TimeProvider _time;
     private readonly ILogger<MemoryCurator> _logger;
     private readonly IIntakeProvider? _intake;
+    private readonly IProjectContextProvider _projects;
 
     public MemoryCurator(
         IDbContextFactory<FactoryDbContext> dbFactory,
@@ -50,7 +51,8 @@ public sealed partial class MemoryCurator : IMemoryCurator
         FactoryPaths paths,
         TimeProvider? time = null,
         ILogger<MemoryCurator>? logger = null,
-        IIntakeProvider? intake = null)
+        IIntakeProvider? intake = null,
+        IProjectContextProvider? projects = null)
     {
         _dbFactory = dbFactory;
         _agents = agents;
@@ -59,10 +61,10 @@ public sealed partial class MemoryCurator : IMemoryCurator
         _embedder = embedder;
         _store = store;
         _notifier = notifier;
-        _paths = paths;
         _time = time ?? TimeProvider.System;
         _logger = logger ?? NullLogger<MemoryCurator>.Instance;
         _intake = intake;
+        _projects = projects ?? new FixedProjectContextProvider(paths, intake ?? NullIntakeProvider.Instance);
     }
 
     private DateTime UtcNow => _time.GetUtcNow().UtcDateTime;
@@ -88,11 +90,12 @@ public sealed partial class MemoryCurator : IMemoryCurator
             .Include(r => r.Steps.OrderBy(s => s.Sequence))
             .FirstAsync(r => r.Id == curation.RunId, cancellationToken).ConfigureAwait(false);
 
-        var prompt = PromptBuilder.Curator(run, curation, HumanDecisions(run), _paths);
+        var ctx = await _projects.ForProjectAsync(run.ProjectId, cancellationToken).ConfigureAwait(false);
+        var prompt = PromptBuilder.Curator(run, curation, HumanDecisions(run), ctx.Paths);
         curation.PromptText = prompt;
         var clock = Stopwatch.StartNew();
         var result = await _agents.RunAsync(
-            new AgentInvocation(run.Id, run.ItemId, run.Stage, AgentCatalog.Curator, ArtifactKind.CuratedMemory, prompt, curation.Attempts),
+            new AgentInvocation(run.Id, run.ItemId, run.Stage, AgentCatalog.Curator, ArtifactKind.CuratedMemory, prompt, curation.Attempts) { Paths = ctx.Paths },
             cancellationToken).ConfigureAwait(false);
         curation.DurationMs = (long)(result.Duration > TimeSpan.Zero ? result.Duration : clock.Elapsed).TotalMilliseconds;
         curation.InputTokens += result.Usage.InputTokens;
@@ -126,7 +129,7 @@ public sealed partial class MemoryCurator : IMemoryCurator
         curation.RawOutput = null;
         try
         {
-            var (runs, lessons) = await IndexAsync(run, curation, record, cancellationToken).ConfigureAwait(false);
+            var (runs, lessons) = await IndexAsync(run, ctx, curation, record, cancellationToken).ConfigureAwait(false);
             curation.IndexedRuns = runs;
             curation.IndexedLessons = lessons;
             curation.EmbeddingModel = _embedder.ModelId;
@@ -169,7 +172,8 @@ public sealed partial class MemoryCurator : IMemoryCurator
     }
 
     /// <summary>Embeds and upserts. Approved: the run plus its lessons. Rejected: lessons only.</summary>
-    private async Task<(int Runs, int Lessons)> IndexAsync(WorkflowRun run, MemoryCuration curation, CuratedMemoryRecord record, CancellationToken ct)
+    private async Task<(int Runs, int Lessons)> IndexAsync(WorkflowRun run, ProjectContext ctx, MemoryCuration curation, CuratedMemoryRecord record,
+        CancellationToken ct)
     {
         var runs = 0;
         if (curation.Outcome == CurationOutcome.Approved)
@@ -179,10 +183,11 @@ public sealed partial class MemoryCurator : IMemoryCurator
             var memory = new CompletedRunMemory
             {
                 RunId = run.Id.ToString("D"),
+                ProjectKey = ctx.Project?.Key,
                 ItemId = run.ItemId,
                 Title = record.Title,
                 Summary = record.Summary,
-                RequestText = await RequestTextAsync(run, intake, ct).ConfigureAwait(false),
+                RequestText = await RequestTextAsync(run, ctx.Project is null ? _intake : ctx.Intake, intake, ct).ConfigureAwait(false),
                 Rationale = record.Rationale,
                 PlanSummary = plan?.Summary ?? "",
                 ModifiedFiles = record.ModifiedFiles,
@@ -212,6 +217,7 @@ public sealed partial class MemoryCurator : IMemoryCurator
             {
                 LessonId = id.ToString("D"),
                 RunId = run.Id.ToString("D"),
+                ProjectKey = ctx.Project?.Key,
                 ItemId = run.ItemId,
                 Outcome = curation.Outcome,
                 Category = lesson.Category,
@@ -236,13 +242,13 @@ public sealed partial class MemoryCurator : IMemoryCurator
     /// The ticket as it was asked, embedded the same way pre-flight recall embeds a new ticket, so the same request
     /// scores near 1.0. Falls back to the intake agent's normalised text when the item is gone from the source.
     /// </summary>
-    private async Task<string> RequestTextAsync(WorkflowRun run, IntakeArtifact? intake, CancellationToken ct)
+    private static async Task<string> RequestTextAsync(WorkflowRun run, IIntakeProvider? source, IntakeArtifact? intake, CancellationToken ct)
     {
-        if (_intake is not null)
+        if (source is not null)
         {
             try
             {
-                if (await _intake.GetItemAsync(run.ItemId, ct).ConfigureAwait(false) is { } item)
+                if (await source.GetItemAsync(run.ItemId, ct).ConfigureAwait(false) is { } item)
                 {
                     return MemoryQueries.ForIntake(item);
                 }

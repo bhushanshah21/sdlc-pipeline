@@ -1,0 +1,36 @@
+@* Shared register / edit form for a project. *@
+<MudTextField T="string" @bind-Value="Model.LocalPath" Label="Local clone (full path)" Required="true" Variant="Variant.Outlined" Class="mb-3"
+              HelperText="@(@"e.g. C:\src\sample-sales")" />
+<MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.Search" Class="mb-3" Disabled="Busy" OnClick="OnDetect">
+    Read GitHub remote and default branch from git
+</MudButton>
+<MudTextField T="string" @bind-Value="Model.Name" Label="Name" Required="true" Variant="Variant.Outlined" MaxLength="128" Class="mb-3" />
+<MudTextField T="string" @bind-Value="Model.Key" Label="Key (optional)" Variant="Variant.Outlined" Class="mb-3"
+              HelperText="Lower case, digits and dashes. Scopes episodic memory. Defaults to the name." />
+<MudTextField T="string" @bind-Value="Model.GitHubRepository" Label="GitHub repository (owner/repo)" Variant="Variant.Outlined" Class="mb-3"
+              HelperText="Pull requests are opened here with the GitHub CLI (gh) and your credentials on this machine." />
+<MudStack Row="true" Spacing="2">
+    <MudTextField T="string" @bind-Value="Model.GitRemoteName" Label="Git remote" Variant="Variant.Outlined" Class="mb-3" />
+    <MudTextField T="string" @bind-Value="Model.DefaultBranch" Label="Default branch" Variant="Variant.Outlined" Class="mb-3" />
+</MudStack>
+<MudTextField T="string" @bind-Value="Model.BuildCommands" Label="Build and test commands (one per line, optional)" Lines="2" Variant="Variant.Outlined"
+              Class="mb-3" HelperText="Default: dotnet build --nologo, then dotnet test --nologo --no-build." />
+<MudTextField T="string" @bind-Value="Model.QaAppProject" Label="App project for the QA audit (optional)" Variant="Variant.Outlined" Class="mb-3"
+              HelperText="Relative to the repository root, e.g. SampleApp/SampleApp.csproj." />
+<MudSwitch T="bool" @bind-Value="Model.OpenPullRequests" Color="Color.Primary" Label="Push feat/<ticket-id> and open a pull request at the PR gate" />
+<MudSwitch T="bool" @bind-Value="Model.DraftPullRequests" Color="Color.Primary" Label="Open pull requests as drafts" />
+<MudSwitch T="bool" @bind-Value="Model.IncludeSharedLessons" Color="Color.Primary" Label="Also recall general lessons from other projects" />
+<MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-3" Disabled="@(Busy || string.IsNullOrWhiteSpace(Model.LocalPath) || string.IsNullOrWhiteSpace(Model.Name))"
+           StartIcon="@Icons.Material.Filled.Save" OnClick="OnSubmit">@SubmitText</MudButton>
+
+@code {
+    [Parameter, EditorRequired] public ProjectFormModel Model { get; set; } = new();
+
+    [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public string SubmitText { get; set; } = "Save";
+
+    [Parameter] public EventCallback OnSubmit { get; set; }
+
+    [Parameter] public EventCallback OnDetect { get; set; }
+}

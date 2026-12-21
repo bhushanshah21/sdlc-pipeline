@@ -2,12 +2,23 @@
 @implements IAsyncDisposable
 @inject WorkflowQueries Queries
 @inject IRunNotifier Notifier
+@inject Factory.Orchestrator.Projects.ProjectRegistry Registry
+@inject NavigationManager Nav
 
 <PageTitle>Pipeline Board · Enterprise Factory</PageTitle>
 
 <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mb-2">
     <MudText Typo="Typo.h4" HtmlTag="h1">Pipeline Board</MudText>
-    <MudText Typo="Typo.caption" aria-live="polite">Updated @_lastRefresh.ToLocalTime().ToString("T")</MudText>
+    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+        <MudSelect T="Guid?" Value="_projectId" ValueChanged="SelectProjectAsync" Label="Project" Variant="Variant.Outlined" Dense="true"
+                   Clearable="true" Placeholder="All projects" Style="min-width: 220px;" aria-label="Filter by project">
+            @foreach (var project in _projects)
+            {
+                <MudSelectItem T="Guid?" Value="@project.Id">@project.Name</MudSelectItem>
+            }
+        </MudSelect>
+        <MudText Typo="Typo.caption" aria-live="polite">Updated @_lastRefresh.ToLocalTime().ToString("T")</MudText>
+    </MudStack>
 </MudStack>
 
 @if (_error is not null)
@@ -31,7 +42,7 @@
                     <a class="kanban-card-link mb-2" href="@($"runs/{run.Id}")" aria-label="@($"{run.ItemId}: {run.ItemTitle}, {stage.ToDisplayName()}")">
                         <MudCard Elevation="2" Class="mb-2">
                             <MudCardContent Class="pa-3">
-                                <MudText Typo="Typo.caption"><strong>@run.ItemId</strong> · @run.ItemType</MudText>
+                                <MudText Typo="Typo.caption"><strong>@run.ItemId</strong> · @run.ItemType@(run.ProjectName is null ? "" : $" · {run.ProjectName}")</MudText>
                                 <MudText Typo="Typo.body2" Class="mb-1">@run.ItemTitle</MudText>
                                 <MudStack Row="true" Spacing="1" Wrap="Wrap.Wrap">
                                     <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Dev @run.DevAttempts/@WorkflowLimits.MaxDevAttempts</MudChip>
@@ -59,6 +70,10 @@
     private static readonly IReadOnlyList<WorkflowStage> Columns = [.. WorkflowStageExtensions.PipelineOrder, WorkflowStage.Failed];
 
     private IReadOnlyList<RunSummary> _runs = [];
+    private IReadOnlyList<Factory.Orchestrator.Projects.FactoryProject> _projects = [];
+    private Guid? _projectId;
+
+    [SupplyParameterFromQuery(Name = "project")] public Guid? ProjectQuery { get; set; }
     private string? _error;
     private DateTime _lastRefresh = DateTime.UtcNow;
     private PeriodicTimer? _timer;
@@ -67,6 +82,16 @@
     protected override async Task OnInitializedAsync()
     {
         Notifier.RunChanged += OnRunChanged;
+        _projectId = ProjectQuery;
+        try
+        {
+            _projects = await Registry.ListAsync(includeArchived: true);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load projects: {ex.Message}";
+        }
+
         await LoadAsync();
         _timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
         _ = PollAsync();
@@ -90,7 +115,7 @@
     {
         try
         {
-            _runs = await Queries.GetRunsAsync();
+            _runs = await Queries.GetRunsAsync(_projectId);
             _error = null;
         }
         catch (Exception ex)
@@ -99,6 +124,13 @@
         }
 
         _lastRefresh = DateTime.UtcNow;
+    }
+
+    private async Task SelectProjectAsync(Guid? projectId)
+    {
+        _projectId = projectId;
+        Nav.NavigateTo(projectId is null ? "pipeline" : $"pipeline?project={projectId}", forceLoad: false, replace: true);
+        await LoadAsync();
     }
 
     private void OnRunChanged(object? sender, Guid runId) => _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });

@@ -1,0 +1,8 @@
+## .NET build output
+[Bb]in/
+[Oo]bj/
+TestResults/
+
+## Local secrets
+.env
+appsettings.*.local.json

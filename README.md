@@ -4,8 +4,14 @@ A greenfield, internal **Human-in-the-Loop agentic software factory** on .NET 10
 Claude Code agents (`claude -p --agent <name> --json-schema <schema>`), every hand-off is validated against a
 JSON Schema and checkpointed in SQL Server, and a person approves the plan and the PR in a Blazor dashboard.
 
+Since Step 4 this repository is **the factory engine only**. The code the agents build lives in **separate project
+repositories** that you register in the dashboard. The factory copies its agents, rules, `CLAUDE.md` template and schemas
+into each project with their versions and content hashes (`.factory/manifest.json`), runs the agents with the project
+repository as working directory, and opens the pull request in the project's own GitHub repository. Every run records
+which factory version and which agent versions built it.
+
 ```
-backlog/*.md ──► Intake ──► Planning ──► Awaiting Plan Approval ──► Developing ──► QA ──► Parallel Review ──► Awaiting PR Approval ──► Completed
+<project>/backlog/*.md ──► Intake ──► Planning ──► Awaiting Plan Approval ──► Developing ──► QA ──► Parallel Review ──► Awaiting PR Approval ──► Completed
                   agent      agent        (human)                    agent       agent   codebase+security     (human)
                                             │ reject ▲                  ▲  QA fail ┘         +uiux agents
                                             └────────┘                  └──── changes requested / PR rejected ┘
@@ -25,19 +31,33 @@ or PR rejection). Any failed or interrupted run can be resumed from a stage with
 EnterpriseFactory.sln
 ├── src/
 │   ├── Factory.Contracts/      Artifact records (00–06), WorkflowStage, IIntakeProvider, JSON Schema validator
-│   ├── Factory.Orchestrator/   MarkdownIntakeProvider, EF Core state store + migrations, ClaudeAgentRunner, WorkflowEngine, worker,
-│   │                           Memory/ (embedders, QdrantMemoryStore, recall, MemoryCurator, curation worker)
-│   └── Factory.Dashboard/      Blazor Web App (Interactive Server, MudBlazor): backlog, Kanban board, run detail, memory
-├── tests/Factory.Tests/        xUnit: YAML parsing, schemas, state machine, rework caps, review aggregator, CLI runner, pages
+│   ├── Factory.Orchestrator/   Workflow engine, Claude agent runner, EF Core state store + migrations,
+│   │                           Memory/ (embedders, Qdrant, recall, curator), Projects/ (registry, per-project paths,
+│   │                           manifest, install/upgrade, pull requests)
+│   └── Factory.Dashboard/      Blazor Web App (Interactive Server, MudBlazor): projects, backlog, Kanban board, run detail, memory
+├── tests/Factory.Tests/        xUnit: no database, Claude CLI, git remote or GitHub needed (SQLite + fakes)
+├── templates/project/          MASTER copies installed into projects: CLAUDE.md, .claude/agents/*.md (8 agents),
+│                               .claude/rules/*.md, backlog/README.md. Each has a `version:` line.
+├── .sdlc/schemas/              JSON Schemas for every hand-off (embedded into Factory.Contracts, copied into projects)
+├── examples/SampleSales/       Example project (Blazor + EF Core, T-SQL, SSRS) with FEAT-001 and BUG-001 in its backlog/
 ├── tools/playwright-audit/     audit.mjs: Desktop/Tablet/Mobile screenshots, overflow and WCAG 2.1 AA (axe-core) checks
-├── backlog/                    Pilot intake source: FEAT-001.md, BUG-001.md
-├── workspace/                  Target app the agents change: SampleApp (Blazor + EF Core), Database/*.sql, Reports/SSRS/MonthlySales.rdl
-├── .sdlc/schemas/              JSON Schemas for every hand-off (embedded into Factory.Contracts at build time)
-├── .sdlc/runs/<runId>/         Validated artifacts per run (git-ignored)
-├── .claude/agents/             intake, planner, developer, qa, reviewer-codebase, reviewer-security, reviewer-uiux, curator
-├── .claude/rules/              blazor.md, sql-efcore.md, bi-reporting.md (scoped by file path)
-├── CLAUDE.md                   Global .NET / EF Core / safety rules
+├── CLAUDE.md                   Rules for working on the factory itself
 └── docker-compose.yml          Local SQL Server 2022 and Qdrant (episodic memory)
+```
+
+A registered project repository looks like this after **Install factory files**:
+
+```
+<project>/
+├── CLAUDE.md                   from the factory (imports PROJECT.md)
+├── PROJECT.md                  yours: stack, solution file, build notes (never touched by the factory)
+├── .claude/agents/*.md         from the factory, versioned; you may edit them (shown as "changed locally")
+├── .claude/rules/*.md          from the factory, versioned
+├── .sdlc/schemas/*.json        from the factory
+├── .sdlc/runs/<runId>/         run artifacts, git-ignored (install adds .sdlc/runs/ to .gitignore)
+├── .factory/manifest.json      factory version + every installed file's version and SHA-256 (commit it)
+├── backlog/*.md                the project's work items
+└── … your code …
 ```
 
 ## Prerequisites
@@ -46,6 +66,8 @@ EnterpriseFactory.sln
 - Docker Desktop (or any Docker engine) for the local SQL Server
 - [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) signed in, for real agent runs (`claude --version`).
   Not needed for building, testing, or the simulated mode.
+- Git, and the [GitHub CLI](https://cli.github.com/) signed in with `gh auth login`, for the factory to push feature
+  branches and open pull requests in your project repositories. It uses the credentials already on your machine.
 - Node.js 20+ and a Playwright Chromium for the QA multi-device audit (real runs only):
   `npm ci --prefix tools/playwright-audit && npx --prefix tools/playwright-audit playwright install chromium`.
 
@@ -99,8 +121,8 @@ Tables are created in the `factory` schema: `WorkflowRuns` (state, counters, lat
 `WorkflowStepLogs` (every agent prompt, output, validation error, stack trace, duration and token count).
 Migrations are forward-only: `Down` throws by design (see `CLAUDE.md`).
 
-Optional, for the workspace sample app: `docker compose --profile sample-data up sample-db-init` creates the
-`SampleSales` database and runs `workspace/Database/*.sql`.
+Optional, for the example project: `docker compose --profile sample-data up sample-db-init` creates the
+`SampleSales` database and runs `examples/SampleSales/Database/*.sql`.
 
 ## 4. Launch the dashboard
 
@@ -118,13 +140,18 @@ The repository root is found automatically (the folder holding `EnterpriseFactor
 dotnet run --project src/Factory.Dashboard -- --Factory:Claude:Mode=Simulated
 ```
 
-## 5. Process `backlog/FEAT-001.md`
+## 5. Register a project and process FEAT-001
 
-1. **Backlog & Intake** page: FEAT-001 is listed as pending. Click **Start Run**.
+First register a project and install the factory files in it ([section 8](#8-projects-separate-repositories-versioned-agents-and-pull-requests-step-4)).
+The example project `examples/SampleSales` has FEAT-001 and BUG-001 in its `backlog/`.
+
+
+1. **Backlog & Intake** page: pick the project; FEAT-001 is listed as pending. Click **Start Run**.
    The item's frontmatter `status` changes to `in-progress` and you are taken to the run.
-2. The worker runs the **intake** agent from `workspace/`:
+2. The worker runs the **intake** agent with the project repository as working directory, so the CLI loads the
+   project's own `CLAUDE.md` and `.claude/agents/intake.md`:
    ```bash
-   claude -p --agent intake --output-format json --json-schema "<01_intake.schema.json, minified, without $schema>" --add-dir <repo root>
+   claude -p --agent intake --output-format json --json-schema "<01_intake.schema.json, minified, without $schema>"
    ```
    The schemas in `.sdlc/schemas` declare JSON Schema draft 2020-12, which the CLI's own validator does not know
    (it fails with `no schema with key or ref "https://json-schema.org/draft/2020-12/schema"`). The runner therefore
@@ -133,8 +160,8 @@ dotnet run --project src/Factory.Dashboard -- --Factory:Claude:Mode=Simulated
    `dependentRequired` and the like are refused with a clear error before the CLI starts.
    The prompt (item frontmatter + Markdown) goes on stdin. The output is validated against the schema
    (one automatic re-prompt with the errors if it does not match), saved to the database and to
-   `.sdlc/runs/<runId>/01_intake.json`.
-3. The **planner** agent reads `01_intake.json`, inspects `workspace/`, and writes `02_plan.json`
+   `<project>/.sdlc/runs/<runId>/01_intake.json`.
+3. The **planner** agent reads `01_intake.json`, inspects the project repository, and writes `02_plan.json`
    (impacted components, tables, reports, tasks, risks and clarifying questions).
 4. The run stops at **Awaiting Plan Approval**. On the run page, read `02_plan.json`, then either
    **Approve plan**, or **Reject with feedback** (the feedback is sent to the planner and a new plan is produced).
@@ -161,15 +188,16 @@ Parallel Review: reviewer-codebase ┐
 Awaiting PR Approval ──Approve & Complete PR──► Completed (backlog item marked completed)
 ```
 
-- **developer** works on `feat/<ticket-id>` inside `workspace/`, implements the approved plan (C#, Blazor with
+- **developer** works on `feat/<ticket-id>` in the project repository, implements the approved plan (C#, Blazor with
   MudBlazor breakpoints and ARIA, idempotent EF Core / T-SQL, SSRS `.rdl`, Power BI `.pbip`), runs `dotnet build`
   and `dotnet test`, commits and reports the commit SHA in `03_dev_result.json`. After a failure it gets
   `rework_instructions.json`: the current items to fix plus the cumulative history of every earlier attempt.
 - The orchestrator then re-runs `Factory:Verification:Commands` (default `dotnet build`, `dotnet test --no-build`)
-  in `workspace/` itself; a failure counts as a failed attempt.
+  in the project repository itself (or the project's own build commands); a failure counts as a failed attempt.
 - **qa** runs the tests, scans SQL scripts and migrations for `DROP` / `TRUNCATE` / unfiltered `DELETE`, starts
   the app and runs `tools/playwright-audit/audit.mjs` (Desktop 1440×900, Tablet 768×1024, Mobile 390×844).
-  Screenshots and `ui-audit-report.json` land in `.sdlc/runs/<runId>/qa/cycle-<n>-attempt-<n>/`.
+  Screenshots and `ui-audit-report.json` land in `<project>/.sdlc/runs/<runId>/qa/cycle-<n>-attempt-<n>/`. The audit tool
+  stays in the factory; the QA agent gets its folder with `--add-dir`.
 - **reviewer-codebase** (.NET idioms, EF Core N+1, SOLID, CLAUDE.md rules), **reviewer-security** (OWASP A01,
   A02, A03, A05, A09) and **reviewer-uiux** (screenshots, responsiveness, touch targets, WCAG 2.1 AA) run in
   parallel. Each finding has a severity (`Critical`, `Warning`, `Suggestion`), file, line and fix instructions.
@@ -187,9 +215,9 @@ In CLI mode, `Factory:Claude:Agents:<agent>` sets per-agent `PermissionMode`, `A
 `TimeoutSeconds` (see `appsettings.json`: the developer gets `acceptEdits` and `Bash(dotnet:*)`/`Bash(git:*)`;
 reviewers only read-only `git` commands).
 
-> **Branches:** in this pilot `workspace/` lives inside the factory repository, so `feat/<ticket-id>` is a branch
-> of this repository and the developer stages only `workspace/` paths. In production, make `workspace/` its own
-> repository (or a submodule) so feature branches never touch the factory's code. The agents never push.
+> **Branches:** `feat/<ticket-id>` is created in the **project's** repository from its default branch. The agents
+> never push. When review passes, the orchestrator pushes the branch and opens (or updates) the pull request in the
+> project's GitHub repository (see section 8). Nothing is ever merged by the factory.
 
 ## 7. Episodic memory, recall and the Memory Curator (Step 3)
 
@@ -245,13 +273,108 @@ collection names (the store refuses to mix sizes and says so). Offline without D
 
 A real round trip test is opt-in: `FACTORY_TEST_QDRANT_URL=http://localhost:6333 dotnet test --filter Category=Integration`.
 
+## 8. Projects: separate repositories, versioned agents and pull requests (Step 4)
+
+**Why.** Each project keeps its own code, backlog, run history, branches and pull requests. The factory keeps only the
+engine and the master copies of the agents. A project carries its own copy of each agent, pinned to a version, so you
+can always tell which agent version built which change, and upgrade a project only when you choose to.
+
+### Set up a new project on Windows (PowerShell)
+
+```powershell
+# 1. Create the project repository outside the factory folder (here from the example project).
+Copy-Item -Recurse C:\src\sdlc-pipeline\examples\SampleSales C:\src\sample-sales
+Set-Location C:\src\sample-sales
+git init -b main
+git add .
+git commit -m "Initial commit"
+
+# 2. Create the GitHub repository and push main (or add an existing remote with: git remote add origin <url>).
+gh auth login                      # once per machine; the factory uses these credentials for pushes and PRs
+gh repo create <you>/sample-sales --private --source . --push
+
+# 3. Start the factory dashboard (SQL Server must be running, see section 1).
+Set-Location C:\src\sdlc-pipeline
+dotnet run --project src\Factory.Dashboard
+# open http://localhost:5002
+```
+
+4. **Projects** page → **Register a project**: enter `C:\src\sample-sales`, click **Read GitHub remote and default branch
+   from git**, give it a name, and save. The folder must be the root of a git repository and must not be inside (or
+   contain) the factory folder or another registered project.
+5. On the project's page, **Install factory files**. This copies `CLAUDE.md`, `.claude/agents/*.md`, `.claude/rules/*.md`,
+   `.sdlc/schemas/*.json` and `backlog/README.md`, adds `.sdlc/runs/` to `.gitignore`, creates a `PROJECT.md` stub for your
+   own notes, and writes `.factory/manifest.json`. Files the repository already has are kept unless you tick **Replace**.
+6. Commit the result in the project:
+   ```powershell
+   Set-Location C:\src\sample-sales
+   git add .
+   git commit -m "Install Enterprise Software Factory agents"
+   git push
+   ```
+7. **Backlog & Intake** → pick the project → **Start Run**. Add work items as `backlog/*.md` in the project (or with
+   **Quick create**) and commit them there.
+
+`Factory:Claude:ExecutablePath` may need to be `claude.cmd` on Windows, and `Factory:PullRequests:GhExecutablePath`
+`gh.exe` if `gh` is not on the PATH of the account that runs the dashboard.
+
+### Versions, the manifest and upgrades
+
+- Every master agent, rule and the `CLAUDE.md` template carries a semantic version (`version: 1.0.0` in the frontmatter,
+  or in the leading comment of `CLAUDE.md`). **Bump it when you change the file in `templates/project/`.**
+- `.factory/manifest.json` records the factory version and, for every installed file, its version and the SHA-256 of its
+  content (line endings normalised, so a Windows `core.autocrlf` checkout matches).
+- A project may edit its copies. The project page compares each file with the manifest and with the factory's master copy:
+  **Up to date**, **Update available**, **Changed locally**, **Changed locally, update available**, **Deleted from the
+  project**, **New in the factory**, **Project has its own file** or **No longer in the factory**.
+- **Upgrade selected** updates only the files you tick. Files changed locally are skipped unless you switch on
+  **Overwrite local changes**. Upgrades write to the working tree only: review the diff and commit it in the project.
+
+### What every run records
+
+- `WorkflowRuns.FactoryVersion` (e.g. `0.4.0+3f2c1ab…`) and `WorkflowRuns.AgentVersionsJson`: each agent's name, version,
+  SHA-256, the version in the manifest, and whether it was changed locally, captured when the run starts. The same JSON
+  is written to `<project>/.sdlc/runs/<runId>/run_versions.json` and shown on the run's **Versions** tab.
+- Every agent call in `WorkflowStepLogs` has `AgentVersion` and `AgentSha256` of the agent file as it was at that moment.
+- The pull request description lists the factory version and a table of every agent's version and hash.
+
+### Pull requests in the project's repository
+
+When review passes and the run reaches **Awaiting PR Approval**, the orchestrator (never an agent):
+
+1. checks that `feat/<ticket-id>` exists locally, then `git push --set-upstream <remote> feat/<ticket-id>` (never forced);
+2. `gh pr list --head feat/<ticket-id>`: if a pull request is open it is updated with `gh pr edit`, otherwise
+   `gh pr create --base <default branch> --draft` opens one (draft is a project setting). The description goes on stdin.
+
+The URL shows on the run page and the board. If the push or `gh` fails (no credentials, no remote, branch protection),
+the error is shown on the run page with **Push branch and open pull request**, and the run still waits at the gate.
+**Approve & Complete PR** in the dashboard completes the run and curates memory; it does not merge. Merging stays a
+person's decision on GitHub. Turn pull requests off per project (**Settings**) or for the whole factory
+(`Factory:PullRequests:Enabled=false`). Projects without a GitHub repository never push.
+
+### Memory per project
+
+Completed runs and lessons are stored with the project's key (`projectKey` in the Qdrant payload) and recalled only for
+the same project. Lessons in `Factory:Memory:SharedLessonCategories` (default `Owasp`, `Accessibility`, `Sql`) are general
+and are also recalled by other projects whose **Also recall general lessons from other projects** setting is on. Memory
+written before Step 4 has no project: its lessons count as shared, its completed runs are not recalled by projects.
+
+### Upgrading an existing factory database
+
+The `AddProjectsAndAgentVersions` migration adds `factory.Projects` and nullable columns to the run and step-log tables;
+nothing is dropped. Runs from before Step 4 have no project and keep reading their artifacts from the factory's own
+`.sdlc/runs/`. New runs always need a registered project.
+
 ## Configuration (`Factory` section)
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `RepositoryRoot` | auto | Folder with `backlog/`, `workspace/`, `.sdlc/`, `.claude/` |
-| `BacklogPath`, `WorkspacePath`, `RunsPath`, `AgentsPath` | `backlog`, `workspace`, `.sdlc/runs`, `.claude/agents` | Relative to the root |
-| `WatchBacklog` | `true` | FileSystemWatcher refreshes the dashboard when `.md` files change |
+| `RepositoryRoot` | auto | The factory folder (with `templates/`, `tools/`, `.sdlc/schemas`) |
+| `TemplatesPath` | `templates/project` | Master copies installed into projects |
+| `BacklogPath`, `WorkspacePath`, `RunsPath`, `AgentsPath` | `backlog`, `workspace`, `.sdlc/runs`, `.claude/agents` | Only for runs from before projects existed |
+| `PullRequests:Enabled` | `true` | Push `feat/<ticket-id>` and open pull requests for projects that have a GitHub repository |
+| `PullRequests:GitExecutablePath`, `PullRequests:GhExecutablePath`, `PullRequests:TimeoutSeconds` | `git`, `gh`, `120` | Tools and timeout for pushing and `gh pr` |
+| `WatchBacklog` | `true` | FileSystemWatcher refreshes the dashboard when a project's `backlog/*.md` files change |
 | `MaxConcurrentRuns` | `2` | Runs executed in parallel by the background worker |
 | `ApplyMigrationsOnStartup` | `false` (`true` in Development) | Apply EF Core migrations at start |
 | `Claude:Mode` | `Cli` | `Cli` or `Simulated` |
@@ -261,8 +384,8 @@ A real round trip test is opt-in: `FACTORY_TEST_QDRANT_URL=http://localhost:6333
 | `Claude:Model`, `Claude:PermissionMode`, `Claude:MaxTurns`, `Claude:ExtraArguments` | empty | Passed through to the CLI |
 | `Claude:Agents:<name>` | see appsettings | Per-agent `PermissionMode`, `AllowedTools`, `MaxTurns`, `TimeoutSeconds` |
 | `Claude:SimulatedScenario` | `ReworkLoops` | `ReworkLoops` or `HappyPath` (Simulated mode only) |
-| `Verification:Enabled`, `Verification:Commands` | `true`, build + test | Orchestrator re-checks the developer's build in `workspace/` |
-| `QaAudit:AppProject`, `QaAudit:AppUrl`, `QaAudit:DefaultRoutes` | `SampleApp/SampleApp.csproj`, `http://127.0.0.1:5243`, `/` | Passed to the QA agent for the audit |
+| `Verification:Enabled`, `Verification:Commands` | `true`, build + test | Orchestrator re-checks the developer's build in the project (a project can set its own commands) |
+| `QaAudit:AppProject`, `QaAudit:AppUrl`, `QaAudit:DefaultRoutes` | `SampleApp/SampleApp.csproj`, `http://127.0.0.1:5243`, `/` | Passed to the QA agent for the audit (a project can set its own app project) |
 | `Memory:Enabled` | `true` | Pre-flight recall and post-approval curation |
 | `Memory:Store` | `Qdrant` | `Qdrant` or `InMemory` (tests, offline demos; `Memory:InMemoryFilePath` persists it) |
 | `Memory:Qdrant:Url`, `Memory:Qdrant:ApiKey` | `http://localhost:6333`, none | REST endpoint; the key only via user-secrets/env |
@@ -270,6 +393,7 @@ A real round trip test is opt-in: `FACTORY_TEST_QDRANT_URL=http://localhost:6333
 | `Memory:Embedding:Provider` | `Local` | `Local`, `OpenAI`, `Voyage` or `Ollama` (`Model`, `BaseUrl`, `ApiKey`, `Dimensions`) |
 | `Memory:RecallTopRuns`, `Memory:RecallTopLessons` | `3`, `3` | How much recall puts in `00_memory_context.json` |
 | `Memory:DuplicateThreshold` | `0.85` | A similar run scoring strictly above this is a potential duplicate |
+| `Memory:SharedLessonCategories` | `Owasp`, `Accessibility`, `Sql` | Lesson categories other projects may also recall |
 | `Memory:CurateOnApproval`, `Memory:CurateOnRejection` | `true`, `true` | Which PR decisions run the curator |
 
 ## Durability and resume
@@ -286,7 +410,7 @@ A real round trip test is opt-in: `FACTORY_TEST_QDRANT_URL=http://localhost:6333
 
 Agents only ever see `BacklogItem` and the JSON artifacts. To move off Markdown, implement
 `Factory.Contracts.Intake.IIntakeProvider` (for example over a Jira or Freshdesk MCP server) and replace the
-`MarkdownIntakeProvider` registration in `ServiceCollectionExtensions.AddFactoryOrchestrator`.
+`MarkdownIntakeProvider` that `RegistryProjectContextProvider` creates for each project.
 
 ## Safety rules
 

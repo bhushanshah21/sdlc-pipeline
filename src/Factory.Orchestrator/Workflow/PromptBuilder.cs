@@ -19,6 +19,7 @@ public static class PromptBuilder
         sb.AppendLine($"Intake source: {item.Source}");
         sb.AppendLine($"Source reference: {item.SourceReference}");
         sb.AppendLine($"Earlier runs to check for duplicates: {paths.Relative(paths.RunsDirectory)}/ (every */01_intake.json)");
+        AppendRepository(sb, paths);
         sb.AppendLine();
         sb.AppendLine("Backlog item frontmatter:");
         sb.AppendLine($"- id: {item.Id}");
@@ -45,7 +46,9 @@ public static class PromptBuilder
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(paths);
         var sb = Header(run, "planner", ArtifactKind.Plan);
-        sb.AppendLine($"Target workspace to inspect: {paths.Relative(paths.WorkspaceDirectory)}/ (your working directory)");
+        sb.AppendLine(paths.IsProjectRepository
+            ? "Repository to inspect: the project repository root (your working directory)"
+            : $"Target workspace to inspect: {paths.Relative(paths.WorkspaceDirectory)}/ (your working directory)");
         sb.AppendLine();
         sb.AppendLine("01_intake.json:");
         Fence(sb, "json", run.IntakeJson);
@@ -90,14 +93,20 @@ public static class PromptBuilder
         return sb.ToString();
     }
 
-    public static string Development(WorkflowRun run, FactoryPaths paths)
+    public static string Development(WorkflowRun run, FactoryPaths paths, string? baseBranch = null, IReadOnlyList<string>? buildCommands = null)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(paths);
         var sb = Header(run, "developer", ArtifactKind.DevResult);
         sb.AppendLine($"Attempt: {run.DevAttempts} of {WorkflowLimits.MaxDevAttempts} (review cycle {run.ReviewCycles + 1} of {WorkflowLimits.MaxReviewCycles + 1})");
         sb.AppendLine($"Feature branch: {WorkflowEngine.BranchFor(run, null)} (create it if missing, otherwise check it out; never commit to the default branch)");
-        sb.AppendLine($"Working directory: {paths.Relative(paths.WorkspaceDirectory)}/");
+        if (!string.IsNullOrWhiteSpace(baseBranch))
+        {
+            sb.AppendLine($"Base branch: {baseBranch} (create the feature branch from it; the pull request targets it)");
+        }
+
+        sb.AppendLine(paths.IsProjectRepository ? "Working directory: the project repository root" : $"Working directory: {paths.Relative(paths.WorkspaceDirectory)}/");
+        AppendBuildCommands(sb, buildCommands);
         sb.AppendLine();
         sb.AppendLine("Approved 02_plan.json:");
         Fence(sb, "json", run.PlanJson);
@@ -123,7 +132,7 @@ public static class PromptBuilder
         return sb.ToString();
     }
 
-    public static string Qa(WorkflowRun run, FactoryPaths paths, QaAuditOptions audit)
+    public static string Qa(WorkflowRun run, FactoryPaths paths, QaAuditOptions audit, IReadOnlyList<string>? buildCommands = null)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(paths);
@@ -134,12 +143,13 @@ public static class PromptBuilder
         var sb = Header(run, "qa", ArtifactKind.QaReport);
         sb.AppendLine($"Attempt: {Math.Max(1, run.DevAttempts)} (review cycle {run.ReviewCycles + 1})");
         sb.AppendLine($"Branch: {dev?.Branch ?? WorkflowEngine.BranchFor(run, null)}  Commit under test: {dev?.CommitSha ?? "(unknown)"}");
+        AppendBuildCommands(sb, buildCommands);
         sb.AppendLine();
         sb.AppendLine("Multi-device audit settings:");
-        sb.AppendLine($"- App project (relative to workspace/): {audit.AppProject}");
+        sb.AppendLine($"- App project (relative to {(paths.IsProjectRepository ? "the repository root" : "workspace/")}): {audit.AppProject}");
         sb.AppendLine($"- Start the app on: {audit.AppUrl}");
         sb.AppendLine($"- Routes to audit: {string.Join(",", AuditRoutes(run, audit))}");
-        sb.AppendLine($"- Audit tool: {paths.Relative(paths.AuditToolScript)}");
+        sb.AppendLine($"- Audit tool: {paths.Display(paths.AuditToolScript)}");
         sb.AppendLine($"- Output directory (absolute): {auditAbsolute}");
         sb.AppendLine($"- auditDirectory value to report: {auditRelative}");
         sb.AppendLine($"- Screenshot paths to report: {auditRelative}/screenshots/<device>/<route-slug>.png (relative to the run folder)");
@@ -216,6 +226,22 @@ public static class PromptBuilder
         }
 
         return routes.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static void AppendBuildCommands(StringBuilder sb, IReadOnlyList<string>? commands)
+    {
+        if (commands is { Count: > 0 })
+        {
+            sb.AppendLine($"Build and test commands (run from the repository root, in order): {string.Join(" ; ", commands)}");
+        }
+    }
+
+    private static void AppendRepository(StringBuilder sb, FactoryPaths paths)
+    {
+        if (paths.IsProjectRepository)
+        {
+            sb.AppendLine("Your working directory is the project repository root.");
+        }
     }
 
     private static StringBuilder Header(WorkflowRun run, string role, ArtifactKind output)

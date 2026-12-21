@@ -1,5 +1,6 @@
 using Factory.Contracts.Artifacts;
 using Factory.Orchestrator.Configuration;
+using Factory.Orchestrator.Projects;
 
 namespace Factory.Orchestrator.Agents;
 
@@ -12,8 +13,18 @@ public interface IArtifactStore
     Task WriteFileAsync(Guid runId, string fileName, string json, CancellationToken cancellationToken);
 }
 
-public sealed class FileArtifactStore(FactoryPaths paths) : IArtifactStore
+/// <summary>
+/// Writes into the run folder of the run's own project (&lt;project&gt;/.sdlc/runs/&lt;runId&gt;, git-ignored there),
+/// so every project keeps its own run history and the agents read it relative to their working directory.
+/// </summary>
+public sealed class FileArtifactStore(IProjectContextProvider projects) : IArtifactStore
 {
+    /// <summary>A single fixed root (tests, legacy runs).</summary>
+    public FileArtifactStore(FactoryPaths paths)
+        : this(new FixedProjectContextProvider(paths, NullIntakeProvider.Instance))
+    {
+    }
+
     public Task WriteAsync(Guid runId, ArtifactKind kind, string json, CancellationToken cancellationToken) =>
         WriteFileAsync(runId, kind.FileName(), json, cancellationToken);
 
@@ -24,7 +35,8 @@ public sealed class FileArtifactStore(FactoryPaths paths) : IArtifactStore
             throw new ArgumentException($"'{fileName}' must be a plain .json file name.", nameof(fileName));
         }
 
-        var dir = paths.RunDirectory(runId);
+        var context = await projects.ForRunAsync(runId, cancellationToken).ConfigureAwait(false);
+        var dir = context.Paths.RunDirectory(runId);
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, fileName);
         var temp = path + ".tmp";

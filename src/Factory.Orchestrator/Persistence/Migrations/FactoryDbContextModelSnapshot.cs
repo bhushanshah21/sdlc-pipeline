@@ -183,6 +183,9 @@ namespace Factory.Orchestrator.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("AgentVersionsJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime?>("CompletedUtc")
                         .HasColumnType("datetime2");
 
@@ -203,6 +206,10 @@ namespace Factory.Orchestrator.Persistence.Migrations
 
                     b.Property<string>("DevResultJson")
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("FactoryVersion")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
 
                     b.Property<string>("FailedAtStage")
                         .HasMaxLength(32)
@@ -249,6 +256,23 @@ namespace Factory.Orchestrator.Persistence.Migrations
 
                     b.Property<int>("PlanRevisions")
                         .HasColumnType("int");
+
+                    b.Property<Guid?>("ProjectId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("PullRequestError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<int?>("PullRequestNumber")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("PullRequestUpdatedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("PullRequestUrl")
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
 
                     b.Property<string>("QaReportJson")
                         .HasColumnType("nvarchar(max)");
@@ -297,6 +321,8 @@ namespace Factory.Orchestrator.Persistence.Migrations
 
                     b.HasIndex("UpdatedUtc");
 
+                    b.HasIndex("ProjectId", "ItemId");
+
                     b.ToTable("WorkflowRuns", "factory");
                 });
 
@@ -320,6 +346,14 @@ namespace Factory.Orchestrator.Persistence.Migrations
                     b.Property<string>("AgentSessionId")
                         .HasMaxLength(128)
                         .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("AgentSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("AgentVersion")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
 
                     b.Property<int>("Attempt")
                         .HasColumnType("int");
@@ -398,6 +432,87 @@ namespace Factory.Orchestrator.Persistence.Migrations
                     b.ToTable("WorkflowStepLogs", "factory");
                 });
 
+            modelBuilder.Entity("Factory.Orchestrator.Projects.FactoryProject", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("BuildCommands")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("DefaultBranch")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<bool>("DraftPullRequests")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("GitHubRepository")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("GitRemoteName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<bool>("IncludeSharedLessons")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("InstalledFactoryVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<bool>("IsArchived")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime?>("LastInstalledUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("LocalPath")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("nvarchar(1024)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<bool>("OpenPullRequests")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("QaAppProject")
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Key")
+                        .IsUnique();
+
+                    b.ToTable("Projects", "factory");
+                });
+
             modelBuilder.Entity("Factory.Orchestrator.Persistence.MemoryCuration", b =>
                 {
                     b.HasOne("Factory.Orchestrator.Persistence.WorkflowRun", "Run")
@@ -418,6 +533,16 @@ namespace Factory.Orchestrator.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Curation");
+                });
+
+            modelBuilder.Entity("Factory.Orchestrator.Persistence.WorkflowRun", b =>
+                {
+                    b.HasOne("Factory.Orchestrator.Projects.FactoryProject", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Project");
                 });
 
             modelBuilder.Entity("Factory.Orchestrator.Persistence.WorkflowStepLog", b =>

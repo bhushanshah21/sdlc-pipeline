@@ -284,7 +284,7 @@ public sealed class ReworkLoopTests : IDisposable
 
         public int Calls => _calls;
 
-        public Task<WorkspaceVerification> VerifyAsync(Guid runId, CancellationToken cancellationToken)
+        public Task<WorkspaceVerification> VerifyAsync(Guid runId, WorkspaceTarget target, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _calls);
             return Task.FromResult(Results.TryDequeue(out var next) ? next : WorkspaceVerification.Skipped);

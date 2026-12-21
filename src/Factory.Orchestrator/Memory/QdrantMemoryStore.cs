@@ -70,7 +70,11 @@ public sealed class QdrantMemoryStore : IMemoryStore
         await SendAsync(HttpMethod.Put, $"collections/{Uri.EscapeDataString(name)}/points?wait=true", body, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<IReadOnlyList<MemoryHit>> SearchAsync(MemoryCollection collection, string vectorName, float[] vector, int limit,
+    public Task<IReadOnlyList<MemoryHit>> SearchAsync(MemoryCollection collection, string vectorName, float[] vector, int limit,
+        CancellationToken cancellationToken) =>
+        SearchAsync(collection, vectorName, vector, limit, null, cancellationToken);
+
+    public async Task<IReadOnlyList<MemoryHit>> SearchAsync(MemoryCollection collection, string vectorName, float[] vector, int limit, MemoryFilter? filter,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(vectorName);
@@ -88,11 +92,15 @@ public sealed class QdrantMemoryStore : IMemoryStore
             ["limit"] = Math.Max(1, limit),
             ["with_payload"] = true,
         };
+        AddFilter(body, filter);
         var root = await SendAsync(HttpMethod.Post, $"collections/{Uri.EscapeDataString(name)}/points/query", body, cancellationToken).ConfigureAwait(false);
         return ParsePoints(At(root, "result", "points"));
     }
 
-    public async Task<IReadOnlyList<MemoryHit>> ListAsync(MemoryCollection collection, int limit, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<MemoryHit>> ListAsync(MemoryCollection collection, int limit, CancellationToken cancellationToken) =>
+        ListAsync(collection, limit, null, cancellationToken);
+
+    public async Task<IReadOnlyList<MemoryHit>> ListAsync(MemoryCollection collection, int limit, MemoryFilter? filter, CancellationToken cancellationToken)
     {
         var name = CollectionName(collection);
         if (!await ExistsAsync(name, cancellationToken).ConfigureAwait(false))
@@ -101,6 +109,7 @@ public sealed class QdrantMemoryStore : IMemoryStore
         }
 
         var body = new JsonObject { ["limit"] = Math.Max(1, limit), ["with_payload"] = true, ["with_vector"] = false };
+        AddFilter(body, filter);
         var root = await SendAsync(HttpMethod.Post, $"collections/{Uri.EscapeDataString(name)}/points/scroll", body, cancellationToken).ConfigureAwait(false);
         return ParsePoints(At(root, "result", "points"), defaultScore: 1.0);
     }
@@ -277,6 +286,33 @@ public sealed class QdrantMemoryStore : IMemoryStore
         }
 
         return node;
+    }
+
+    /// <summary>
+    /// Qdrant payload filter for <see cref="MemoryFilter"/>: projectKey equals the project, or (lessons) category is one of the shared
+    /// categories. "should" means at least one condition must match.
+    /// </summary>
+    internal static void AddFilter(JsonObject body, MemoryFilter? filter)
+    {
+        if (filter?.ProjectKey is null)
+        {
+            return;
+        }
+
+        var should = new JsonArray
+        {
+            new JsonObject { ["key"] = MemoryFilter.ProjectKeyField, ["match"] = new JsonObject { ["value"] = filter.ProjectKey } },
+        };
+        if (filter.SharedCategories is { Count: > 0 } shared)
+        {
+            should.Add(new JsonObject
+            {
+                ["key"] = MemoryFilter.CategoryField,
+                ["match"] = new JsonObject { ["any"] = new JsonArray(shared.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()) },
+            });
+        }
+
+        body["filter"] = new JsonObject { ["should"] = should };
     }
 
     internal static JsonObject ToJson(MemoryPoint point)

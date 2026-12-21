@@ -30,7 +30,7 @@
   <!-- Sample artifacts and backlog files are copied next to the test binaries. -->
   <ItemGroup>
     <None Include="TestData\**\*" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\..\backlog\*.md" Link="TestData\backlog\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\examples\SampleSales\backlog\*.md" Link="TestData\backlog\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
