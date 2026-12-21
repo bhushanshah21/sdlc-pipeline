@@ -26,6 +26,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
     [Fact]
     public async Task BacklogPage_ListsPendingItems_WithStartRunButtons()
     {
+        await _factory.ProjectIdAsync();
         using var client = _factory.CreateClient();
 
         var html = await client.GetStringAsync("/");
@@ -53,7 +54,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
     public async Task RunDetailPage_ShowsArtifactsStepLogAndApprovalControls()
     {
         var engine = _factory.Services.GetRequiredService<IWorkflowEngine>();
-        var runId = await engine.StartRunAsync("FEAT-001", "smoke-test");
+        var runId = await engine.StartRunAsync(await _factory.ProjectIdAsync(), "FEAT-001", "smoke-test");
         await engine.ExecuteAsync(runId);
         await WaitForStageAsync(runId, WorkflowStage.AwaitingPlanApproval);
         using var client = _factory.CreateClient();
@@ -72,7 +73,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
     public async Task RunDetailPage_AtPrGate_ShowsFindingsSeverityBadgesCountersAndCompleteButton()
     {
         var engine = _factory.Services.GetRequiredService<IWorkflowEngine>();
-        var runId = await engine.StartRunAsync("FEAT-901", "smoke-test");
+        var runId = await engine.StartRunAsync(await _factory.ProjectIdAsync(), "FEAT-901", "smoke-test");
         await engine.ExecuteAsync(runId);
         await WaitForStageAsync(runId, WorkflowStage.AwaitingPlanApproval);
         await engine.ApproveAsync(runId, "smoke-test");
@@ -98,7 +99,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
     public async Task RunDetailPage_ForAFailedRun_OffersResumeFromStageButtons()
     {
         var engine = _factory.Services.GetRequiredService<IWorkflowEngine>();
-        var runId = await engine.StartRunAsync("FEAT-902", "smoke-test");
+        var runId = await engine.StartRunAsync(await _factory.ProjectIdAsync(), "FEAT-902", "smoke-test");
         await engine.ExecuteAsync(runId);
         await WaitForStageAsync(runId, WorkflowStage.AwaitingPlanApproval);
         var dbFactory = _factory.Services.GetRequiredService<IDbContextFactory<FactoryDbContext>>();
@@ -124,7 +125,19 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
     public async Task ScreenshotEndpoint_ServesPngsFromTheRunFolder_Only()
     {
         var runId = Guid.NewGuid();
-        var runDir = Path.Combine(_factory.RepositoryRoot, ".sdlc", "runs", runId.ToString("D"));
+        var projectId = await _factory.ProjectIdAsync();
+        await using (var db = await _factory.Services.GetRequiredService<IDbContextFactory<FactoryDbContext>>().CreateDbContextAsync())
+        {
+            db.Runs.Add(new WorkflowRun
+            {
+                Id = runId, ProjectId = projectId, ItemId = "FEAT-950", ItemTitle = "Screenshots", Source = "markdown", CreatedBy = "t",
+                CreatedUtc = DateTime.UtcNow, UpdatedUtc = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // Run files live in the project's own repository, not in the factory.
+        var runDir = Path.Combine(_factory.ProjectRoot, ".sdlc", "runs", runId.ToString("D"));
         var shot = Path.Combine(runDir, "qa", "cycle-1-attempt-1", "screenshots", "mobile", "home.png");
         Directory.CreateDirectory(Path.GetDirectoryName(shot)!);
         await File.WriteAllBytesAsync(shot, Factory.Orchestrator.Agents.PlaceholderScreenshot.Create(Factory.Contracts.Artifacts.DeviceKind.Mobile));
@@ -135,6 +148,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
         var json = await client.GetAsync($"/run-files/{runId}/04_qa_report.json");
         var traversal = await client.GetAsync($"/run-files/{runId}/..%2F..%2F..%2Fbacklog%2FFEAT-001.md");
         var missing = await client.GetAsync($"/run-files/{runId}/qa/nothing.png");
+        var unknownRun = await client.GetAsync($"/run-files/{Guid.NewGuid()}/qa/cycle-1-attempt-1/screenshots/mobile/home.png");
 
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
         Assert.Equal("image/png", ok.Content.Headers.ContentType?.MediaType);
@@ -142,6 +156,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
         Assert.Equal(HttpStatusCode.NotFound, json.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, traversal.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, unknownRun.StatusCode);
     }
 
     [Fact]
@@ -167,7 +182,7 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
     public async Task ApprovingAPr_CuratesTheRun_IntoMemory_AndTheNextRunRecallsIt()
     {
         var engine = _factory.Services.GetRequiredService<IWorkflowEngine>();
-        var runId = await engine.StartRunAsync("FEAT-903", "smoke-test");
+        var runId = await engine.StartRunAsync(await _factory.ProjectIdAsync(), "FEAT-903", "smoke-test");
         await engine.ExecuteAsync(runId);
         await WaitForStageAsync(runId, WorkflowStage.AwaitingPlanApproval);
         await engine.ApproveAsync(runId, "smoke-test");
@@ -196,13 +211,48 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
         Assert.Contains("06_curated_memory.json", detail, StringComparison.Ordinal);
 
         // The same ticket again: pre-flight recall finds the approved run and flags a potential duplicate.
-        var again = await engine.StartRunAsync("FEAT-903", "smoke-test");
+        var again = await engine.StartRunAsync(await _factory.ProjectIdAsync(), "FEAT-903", "smoke-test");
         await engine.ExecuteAsync(again);
         await WaitForStageAsync(again, WorkflowStage.AwaitingPlanApproval);
         var rerun = await client.GetStringAsync($"/runs/{again}");
         var notes = (await _factory.Services.GetRequiredService<WorkflowQueries>().GetRunAsync(again))!.Steps
             .Where(s => s.Actor == "memory").Select(s => s.Message).ToList();
         Assert.True(rerun.Contains("Potential duplicate", StringComparison.Ordinal), string.Join(" | ", notes));
+    }
+
+    [Fact]
+    public async Task ProjectsPages_ListTheProject_AndShowItsInstalledAgentsWithVersions()
+    {
+        var projectId = await _factory.ProjectIdAsync();
+        using var client = _factory.CreateClient();
+
+        var list = await client.GetStringAsync("/projects");
+        var detail = await client.GetStringAsync($"/projects/{projectId}");
+
+        Assert.Contains("Sample Sales", list, StringComparison.Ordinal);
+        Assert.Contains($"Factory {Factory.Orchestrator.Projects.FactoryVersion.Current}", list, StringComparison.Ordinal);
+        Assert.Contains("Register a project", list, StringComparison.Ordinal);
+        Assert.Contains("href=\"projects\"", list, StringComparison.Ordinal); // nav link
+        Assert.Contains(".claude/agents/developer.md", detail, StringComparison.Ordinal);
+        Assert.Contains("Up to date", detail, StringComparison.Ordinal);
+        Assert.Contains("Upgrade selected", detail, StringComparison.Ordinal);
+        Assert.Contains(_factory.ProjectRoot, detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunDetailPage_ShowsTheProjectAndTheAgentVersionsTheRunUsed()
+    {
+        var engine = _factory.Services.GetRequiredService<IWorkflowEngine>();
+        var runId = await engine.StartRunAsync(await _factory.ProjectIdAsync(), "BUG-001", "smoke-test");
+        using var client = _factory.CreateClient();
+
+        var html = await client.GetStringAsync($"/runs/{runId}");
+        var log = (await _factory.Services.GetRequiredService<WorkflowQueries>().GetRunAsync(runId))!;
+
+        Assert.Contains("Sample Sales", html, StringComparison.Ordinal);
+        Assert.Contains("Versions", html, StringComparison.Ordinal);
+        Assert.NotNull(log.AgentVersionsJson);
+        Assert.Contains("reviewer-security 1.0.0", log.Steps[0].Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -253,21 +303,51 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
 
     public sealed class DashboardFactory : WebApplicationFactory<Program>
     {
-        private readonly TempDirectory _root = new();
+        private readonly TempDirectory _root = TestProjects.CreateFactoryRoot();
+        private readonly TempDirectory _project = TestProjects.CreateProjectRepository();
         private readonly SqliteDbContextFactory _db = new();
+        private readonly SemaphoreSlim _registerLock = new(1, 1);
+        private Guid? _projectId;
 
         public DashboardFactory()
         {
-            Directory.CreateDirectory(_root.Combine("backlog"));
-            File.Copy(RepoPaths.SampleBacklog("FEAT-001.md"), _root.Combine("backlog", "FEAT-001.md"));
-            File.Copy(RepoPaths.SampleBacklog("BUG-001.md"), _root.Combine("backlog", "BUG-001.md"));
             var feature = File.ReadAllText(RepoPaths.SampleBacklog("FEAT-001.md"));
-            File.WriteAllText(_root.Combine("backlog", "FEAT-901.md"), feature.Replace("FEAT-001", "FEAT-901", StringComparison.Ordinal));
-            File.WriteAllText(_root.Combine("backlog", "FEAT-902.md"), feature.Replace("FEAT-001", "FEAT-902", StringComparison.Ordinal));
-            File.WriteAllText(_root.Combine("backlog", "FEAT-903.md"), feature.Replace("FEAT-001", "FEAT-903", StringComparison.Ordinal));
+            File.WriteAllText(_project.Combine("backlog", "FEAT-901.md"), feature.Replace("FEAT-001", "FEAT-901", StringComparison.Ordinal));
+            File.WriteAllText(_project.Combine("backlog", "FEAT-902.md"), feature.Replace("FEAT-001", "FEAT-902", StringComparison.Ordinal));
+            File.WriteAllText(_project.Combine("backlog", "FEAT-903.md"), feature.Replace("FEAT-001", "FEAT-903", StringComparison.Ordinal));
         }
 
+        /// <summary>The factory root (templates, schemas); no backlog or code of its own.</summary>
         public string RepositoryRoot => _root.Path;
+
+        /// <summary>The registered project repository the runs work in.</summary>
+        public string ProjectRoot => _project.Path;
+
+        /// <summary>Registers the project and installs the factory's files into it, once.</summary>
+        public async Task<Guid> ProjectIdAsync()
+        {
+            await _registerLock.WaitAsync();
+            try
+            {
+                if (_projectId is null)
+                {
+                    var registry = Services.GetRequiredService<Factory.Orchestrator.Projects.ProjectRegistry>();
+                    var project = await registry.RegisterAsync(new Factory.Orchestrator.Projects.ProjectRegistration
+                    {
+                        Name = "Sample Sales",
+                        LocalPath = _project.Path,
+                    }, "smoke-test");
+                    await registry.InstallAsync(project.Id, overwriteConflicts: false);
+                    _projectId = project.Id;
+                }
+
+                return _projectId.Value;
+            }
+            finally
+            {
+                _registerLock.Release();
+            }
+        }
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
@@ -295,6 +375,8 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
             {
                 _db.Dispose();
                 _root.Dispose();
+                _project.Dispose();
+                _registerLock.Dispose();
             }
         }
     }

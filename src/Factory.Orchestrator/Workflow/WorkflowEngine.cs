@@ -8,6 +8,7 @@ using Factory.Orchestrator.Agents;
 using Factory.Orchestrator.Configuration;
 using Factory.Orchestrator.Memory;
 using Factory.Orchestrator.Persistence;
+using Factory.Orchestrator.Projects;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -17,8 +18,14 @@ namespace Factory.Orchestrator.Workflow;
 
 public interface IWorkflowEngine
 {
-    /// <summary>Creates a run for a backlog item, marks the item in progress and queues it.</summary>
+    /// <summary>Creates a run for a backlog item of the default project (the factory root in tests), marks it in progress and queues it.</summary>
     Task<Guid> StartRunAsync(string itemId, string actor, CancellationToken cancellationToken = default);
+
+    /// <summary>Creates a run for a backlog item of a registered project, records the agent versions, marks the item in progress and queues it.</summary>
+    Task<Guid> StartRunAsync(Guid? projectId, string itemId, string actor, CancellationToken cancellationToken = default);
+
+    /// <summary>Pushes the run's feature branch and opens or updates its pull request in the project's repository (also retried from the dashboard).</summary>
+    Task<PullRequestResult> PublishPullRequestAsync(Guid runId, string actor, CancellationToken cancellationToken = default);
 
     /// <summary>Executes agent stages until the run reaches an approval gate, completes or fails. Each stage is a checkpoint.</summary>
     Task ExecuteAsync(Guid runId, CancellationToken cancellationToken = default);
@@ -39,19 +46,19 @@ public interface IWorkflowEngine
 public sealed partial class WorkflowEngine : IWorkflowEngine
 {
     private readonly IDbContextFactory<FactoryDbContext> _dbFactory;
-    private readonly IIntakeProvider _intake;
     private readonly IAgentRunner _agents;
     private readonly IArtifactSchemaValidator _validator;
     private readonly IArtifactStore _artifacts;
     private readonly IRunQueue _queue;
     private readonly IRunNotifier _notifier;
-    private readonly FactoryPaths _paths;
     private readonly TimeProvider _time;
     private readonly ILogger<WorkflowEngine> _logger;
     private readonly IWorkspaceVerifier _verifier;
     private readonly FactoryOptions _options;
     private readonly IMemoryRecall _recall;
     private readonly IMemoryCurationQueue? _curations;
+    private readonly IProjectContextProvider _projects;
+    private readonly IPullRequestPublisher? _pullRequests;
     private readonly ConcurrentDictionary<Guid, byte> _executing = new();
 
     public WorkflowEngine(
@@ -68,35 +75,57 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         IWorkspaceVerifier? verifier = null,
         IOptions<FactoryOptions>? options = null,
         IMemoryRecall? memoryRecall = null,
-        IMemoryCurationQueue? curationQueue = null)
+        IMemoryCurationQueue? curationQueue = null,
+        IProjectContextProvider? projects = null,
+        IPullRequestPublisher? pullRequests = null)
     {
         _dbFactory = dbFactory;
-        _intake = intake;
         _agents = agents;
         _validator = validator;
         _artifacts = artifacts;
         _queue = queue;
         _notifier = notifier;
-        _paths = paths;
         _time = time ?? TimeProvider.System;
         _logger = logger ?? NullLogger<WorkflowEngine>.Instance;
         _verifier = verifier ?? new NoopWorkspaceVerifier();
         _options = options?.Value ?? new FactoryOptions();
         _recall = memoryRecall ?? new NullMemoryRecall();
         _curations = curationQueue;
+        _projects = projects ?? new FixedProjectContextProvider(paths, intake);
+        _pullRequests = pullRequests;
     }
 
     private DateTime UtcNow => _time.GetUtcNow().UtcDateTime;
 
-    public async Task<Guid> StartRunAsync(string itemId, string actor, CancellationToken cancellationToken = default)
+    public Task<Guid> StartRunAsync(string itemId, string actor, CancellationToken cancellationToken = default) =>
+        StartRunAsync(null, itemId, actor, cancellationToken);
+
+    public async Task<Guid> StartRunAsync(Guid? projectId, string itemId, string actor, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(itemId);
-        var item = await _intake.GetItemAsync(itemId, cancellationToken).ConfigureAwait(false)
-            ?? throw new KeyNotFoundException($"Backlog item '{itemId}' was not found by the {_intake.Name} intake provider.");
+        if (projectId is null && !_projects.AllowsRunsWithoutProject)
+        {
+            throw new InvalidOperationException("Choose a project: every run belongs to a registered project repository.");
+        }
+
+        var ctx = await _projects.ForProjectAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (ctx.Project is { IsArchived: true })
+        {
+            throw new InvalidOperationException($"Project '{ctx.Project.Name}' is archived.");
+        }
+
+        if (ctx.Project is not null && !File.Exists(ProjectPaths.ManifestPath(ctx.Paths.RepositoryRoot)))
+        {
+            throw new InvalidOperationException(
+                $"The factory's agents are not installed in '{ctx.Project.Name}' yet ({ProjectPaths.ManifestRelativePath} is missing). Install them on the project's page first.");
+        }
+
+        var item = await ctx.Intake.GetItemAsync(itemId, cancellationToken).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"Backlog item '{itemId}' was not found by the {ctx.Intake.Name} intake provider of {ctx.DisplayName}.");
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var active = await db.Runs.AsNoTracking()
-            .Where(r => r.ItemId == item.Id && r.Stage != WorkflowStage.Completed && r.Stage != WorkflowStage.Failed)
+            .Where(r => r.ProjectId == ctx.ProjectId && r.ItemId == item.Id && r.Stage != WorkflowStage.Completed && r.Stage != WorkflowStage.Failed)
             .Select(r => (Guid?)r.Id)
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (active is not null)
@@ -105,14 +134,18 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         }
 
         var now = UtcNow;
+        var versions = await SnapshotVersionsAsync(ctx, cancellationToken).ConfigureAwait(false);
         var run = new WorkflowRun
         {
             Id = Guid.NewGuid(),
+            ProjectId = ctx.ProjectId,
+            FactoryVersion = versions.FactoryVersion,
+            AgentVersionsJson = FactoryJson.Serialize(versions),
             ItemId = item.Id,
             ItemTitle = Clip(item.Title, 256),
             ItemType = Clip(item.Type, 32),
             ItemPriority = Clip(item.Priority, 32),
-            Source = _intake.Name,
+            Source = ctx.Intake.Name,
             SourceReference = Clip(item.SourceReference, 512),
             Stage = WorkflowStage.Intake,
             CreatedUtc = now,
@@ -120,12 +153,14 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             CreatedBy = Clip(actor, 128),
         };
         db.Runs.Add(run);
-        db.StepLogs.Add(NewLog(run, 1, StepOutcome.Started, actor, $"Run started for {item.Id} from {item.SourceReference}."));
+        db.StepLogs.Add(NewLog(run, 1, StepOutcome.Started, actor,
+            $"Run started for {item.Id} from {item.SourceReference} in {ctx.DisplayName}. {DescribeVersions(versions)}"));
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await _artifacts.WriteFileAsync(run.Id, RunVersionsFileName, FactoryJson.Serialize(versions), cancellationToken).ConfigureAwait(false);
 
         try
         {
-            await _intake.MarkInProgressAsync(item.Id, cancellationToken).ConfigureAwait(false);
+            await ctx.Intake.MarkInProgressAsync(item.Id, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KeyNotFoundException or FormatException)
         {
@@ -236,7 +271,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         {
             try
             {
-                await _intake.MarkCompletedAsync(run.ItemId, cancellationToken).ConfigureAwait(false);
+                var ctx = await _projects.ForProjectAsync(run.ProjectId, cancellationToken).ConfigureAwait(false);
+                await ctx.Intake.MarkCompletedAsync(run.ItemId, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KeyNotFoundException or FormatException)
             {
@@ -374,39 +410,40 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
 
     private async Task ExecuteStageAsync(FactoryDbContext db, WorkflowRun run, CancellationToken ct)
     {
+        var ctx = await _projects.ForProjectAsync(run.ProjectId, ct).ConfigureAwait(false);
         switch (run.Stage)
         {
             case WorkflowStage.Intake:
-                await RunIntakeAsync(db, run, ct).ConfigureAwait(false);
+                await RunIntakeAsync(db, run, ctx, ct).ConfigureAwait(false);
                 break;
             case WorkflowStage.Planning:
-                await RunPlanningAsync(db, run, ct).ConfigureAwait(false);
+                await RunPlanningAsync(db, run, ctx, ct).ConfigureAwait(false);
                 break;
             case WorkflowStage.Developing:
-                await RunDevelopmentAsync(db, run, ct).ConfigureAwait(false);
+                await RunDevelopmentAsync(db, run, ctx, ct).ConfigureAwait(false);
                 break;
             case WorkflowStage.QaTesting:
-                await RunQaAsync(db, run, ct).ConfigureAwait(false);
+                await RunQaAsync(db, run, ctx, ct).ConfigureAwait(false);
                 break;
             case WorkflowStage.ParallelReview:
-                await RunReviewAsync(db, run, ct).ConfigureAwait(false);
+                await RunReviewAsync(db, run, ctx, ct).ConfigureAwait(false);
                 break;
             default:
                 throw new InvalidWorkflowTransitionException($"{run.Stage} is not an agent stage.");
         }
     }
 
-    private async Task RunIntakeAsync(FactoryDbContext db, WorkflowRun run, CancellationToken ct)
+    private async Task RunIntakeAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, CancellationToken ct)
     {
-        var item = await _intake.GetItemAsync(run.ItemId, ct).ConfigureAwait(false);
+        var item = await ctx.Intake.GetItemAsync(run.ItemId, ct).ConfigureAwait(false);
         if (item is null)
         {
             await FailAsync(db, run, WorkflowStage.Intake, $"Backlog item '{run.ItemId}' no longer exists at the source.", null, ct).ConfigureAwait(false);
             return;
         }
 
-        await RecallAsync(db, run, MemoryRecallStage.Intake, MemoryQueries.ForIntake(item), ct).ConfigureAwait(false);
-        var json = await RunAgentAsync(db, run, AgentCatalog.Intake, ArtifactKind.Intake, PromptBuilder.Intake(run, item, _paths), 1, ct)
+        await RecallAsync(db, run, ctx, MemoryRecallStage.Intake, MemoryQueries.ForIntake(item), ct).ConfigureAwait(false);
+        var json = await RunAgentAsync(db, run, ctx, AgentCatalog.Intake, ArtifactKind.Intake, PromptBuilder.Intake(run, item, ctx.Paths), 1, ct)
             .ConfigureAwait(false);
         if (json is null)
         {
@@ -421,16 +458,16 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         await CompleteStageAsync(db, run, ArtifactKind.Intake, run.IntakeJson, WorkflowStateMachine.AfterIntake(), ct).ConfigureAwait(false);
     }
 
-    private async Task RunPlanningAsync(FactoryDbContext db, WorkflowRun run, CancellationToken ct)
+    private async Task RunPlanningAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, CancellationToken ct)
     {
         if (run.IntakeJson is not null)
         {
             // Refresh recall with the intake agent's normalised summary: a sharper query than the raw ticket.
-            await RecallAsync(db, run, MemoryRecallStage.Planning, MemoryQueries.ForPlanning(FactoryJson.Deserialize<IntakeArtifact>(run.IntakeJson)), ct)
+            await RecallAsync(db, run, ctx, MemoryRecallStage.Planning, MemoryQueries.ForPlanning(FactoryJson.Deserialize<IntakeArtifact>(run.IntakeJson)), ct)
                 .ConfigureAwait(false);
         }
 
-        var json = await RunAgentAsync(db, run, AgentCatalog.Planner, ArtifactKind.Plan, PromptBuilder.Planning(run, _paths), run.PlanRevisions + 1, ct)
+        var json = await RunAgentAsync(db, run, ctx, AgentCatalog.Planner, ArtifactKind.Plan, PromptBuilder.Planning(run, ctx.Paths), run.PlanRevisions + 1, ct)
             .ConfigureAwait(false);
         if (json is null)
         {
@@ -443,7 +480,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         await CompleteStageAsync(db, run, ArtifactKind.Plan, run.PlanJson, WorkflowStateMachine.AfterPlanning(), ct).ConfigureAwait(false);
     }
 
-    private async Task RunDevelopmentAsync(FactoryDbContext db, WorkflowRun run, CancellationToken ct)
+    private async Task RunDevelopmentAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, CancellationToken ct)
     {
         if (run.DevAttempts >= WorkflowLimits.MaxDevAttempts)
         {
@@ -453,12 +490,12 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         }
 
         run.DevAttempts++;
-        var prompt = PromptBuilder.Development(run, _paths);
+        var prompt = PromptBuilder.Development(run, ctx.Paths, BaseBranch(ctx), BuildCommands(ctx));
         var started = UtcNow;
         var invocation = new AgentInvocation(run.Id, run.ItemId, WorkflowStage.Developing, AgentCatalog.Developer, ArtifactKind.DevResult,
-            prompt, run.DevAttempts, run.ReviewCycles);
+            prompt, run.DevAttempts, run.ReviewCycles) { Paths = ctx.Paths };
         var result = await _agents.RunAsync(invocation, ct).ConfigureAwait(false);
-        await LogAgentResultAsync(db, run, AgentCatalog.Developer, run.DevAttempts, prompt, started, result, ct).ConfigureAwait(false);
+        await LogAgentResultAsync(db, run, ctx, AgentCatalog.Developer, run.DevAttempts, prompt, started, result, ct).ConfigureAwait(false);
 
         if (!result.Succeeded || result.OutputJson is null)
         {
@@ -493,7 +530,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         }
 
         // Trust, but verify: re-run the build and tests ourselves before spending QA and review time.
-        var verification = await _verifier.VerifyAsync(run.Id, ct).ConfigureAwait(false);
+        var verification = await _verifier.VerifyAsync(run.Id, new WorkspaceTarget(ctx.Paths.WorkspaceDirectory, ctx.Project?.BuildCommandList()), ct)
+            .ConfigureAwait(false);
         if (!verification.Succeeded)
         {
             await AddLogAsync(db, run, StepOutcome.Failed, "system", Clip($"Build verification failed: {verification.Command}", 2000), ct).ConfigureAwait(false);
@@ -535,14 +573,17 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
-    private async Task RunQaAsync(FactoryDbContext db, WorkflowRun run, CancellationToken ct)
+    private async Task RunQaAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, CancellationToken ct)
     {
-        var prompt = PromptBuilder.Qa(run, _paths, _options.QaAudit);
+        var audit = ctx.Project is { QaAppProject: { Length: > 0 } app }
+            ? new QaAuditOptions { AppProject = app, AppUrl = _options.QaAudit.AppUrl, DefaultRoutes = _options.QaAudit.DefaultRoutes }
+            : _options.QaAudit;
+        var prompt = PromptBuilder.Qa(run, ctx.Paths, audit, BuildCommands(ctx));
         var started = UtcNow;
         var invocation = new AgentInvocation(run.Id, run.ItemId, WorkflowStage.QaTesting, AgentCatalog.Qa, ArtifactKind.QaReport,
-            prompt, Math.Max(1, run.DevAttempts), run.ReviewCycles);
+            prompt, Math.Max(1, run.DevAttempts), run.ReviewCycles) { Paths = ctx.Paths };
         var result = await _agents.RunAsync(invocation, ct).ConfigureAwait(false);
-        await LogAgentResultAsync(db, run, AgentCatalog.Qa, Math.Max(1, run.DevAttempts), prompt, started, result, ct).ConfigureAwait(false);
+        await LogAgentResultAsync(db, run, ctx, AgentCatalog.Qa, Math.Max(1, run.DevAttempts), prompt, started, result, ct).ConfigureAwait(false);
         if (!result.Succeeded || result.OutputJson is null)
         {
             await FailAgentAsync(db, run, result, ct).ConfigureAwait(false);
@@ -584,7 +625,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         await CompleteStageAsync(db, run, ArtifactKind.QaReport, run.QaReportJson, next, ct).ConfigureAwait(false);
     }
 
-    private async Task RunReviewAsync(FactoryDbContext db, WorkflowRun run, CancellationToken ct)
+    private async Task RunReviewAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, CancellationToken ct)
     {
         var cycle = run.ReviewCycles + 1;
         var commitSha = run.DevResultJson is null ? "" : FactoryJson.Deserialize<DevResultArtifact>(run.DevResultJson).CommitSha;
@@ -593,10 +634,10 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         // so they run concurrently. The DbContext is only touched after Task.WhenAll (fan-in).
         var calls = AgentCatalog.Reviewers.Select(async reviewer =>
         {
-            var prompt = PromptBuilder.Review(run, reviewer.Category, _paths);
+            var prompt = PromptBuilder.Review(run, reviewer.Category, ctx.Paths);
             var started = UtcNow;
             var invocation = new AgentInvocation(run.Id, run.ItemId, WorkflowStage.ParallelReview, reviewer.Agent, ArtifactKind.Review, prompt, cycle,
-                run.ReviewCycles);
+                run.ReviewCycles) { Paths = ctx.Paths };
             var result = await _agents.RunAsync(invocation, ct).ConfigureAwait(false);
             return (reviewer.Agent, reviewer.Category, Prompt: prompt, Started: started, Result: result);
         }).ToList();
@@ -606,7 +647,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         var failures = new List<string>();
         foreach (var (agent, category, prompt, started, result) in results)
         {
-            await LogAgentResultAsync(db, run, agent, cycle, prompt, started, result, ct).ConfigureAwait(false);
+            await LogAgentResultAsync(db, run, ctx, agent, cycle, prompt, started, result, ct).ConfigureAwait(false);
             if (!result.Succeeded || result.OutputJson is null)
             {
                 failures.Add($"{agent}: {result.Error}");
@@ -664,18 +705,23 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         }
 
         await CompleteStageAsync(db, run, ArtifactKind.Review, run.ReviewJson, next, ct).ConfigureAwait(false);
+        if (next == WorkflowStage.AwaitingPrApproval)
+        {
+            await TryPublishPullRequestAsync(db, run, ctx, "system", ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
     /// Pre-flight recall: queries episodic memory, saves 00_memory_context.json and logs what was found.
     /// Memory is advisory, so a failure here never fails the run.
     /// </summary>
-    private async Task RecallAsync(FactoryDbContext db, WorkflowRun run, MemoryRecallStage stage, string query, CancellationToken ct)
+    private async Task RecallAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, MemoryRecallStage stage, string query, CancellationToken ct)
     {
         MemoryContextArtifact? context;
         try
         {
-            context = await _recall.RecallAsync(run.Id, run.ItemId, stage, query, ct).ConfigureAwait(false);
+            var scope = new MemoryScope(ctx.Project?.Key, ctx.Project?.IncludeSharedLessons ?? true);
+            context = await _recall.RecallAsync(run.Id, run.ItemId, stage, query, scope, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
         {
@@ -745,6 +791,138 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         return curation.Id;
     }
 
+    /// <summary>File in the run folder with the factory and agent versions the run started with.</summary>
+    public const string RunVersionsFileName = "run_versions.json";
+
+    public async Task<PullRequestResult> PublishPullRequestAsync(Guid runId, string actor, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var run = await LoadAsync(db, runId, cancellationToken).ConfigureAwait(false);
+        if (run.Stage is not (WorkflowStage.AwaitingPrApproval or WorkflowStage.Completed))
+        {
+            throw new InvalidWorkflowTransitionException($"Run is at {run.Stage.ToDisplayName()}; a pull request is opened once review passes.");
+        }
+
+        var ctx = await _projects.ForProjectAsync(run.ProjectId, cancellationToken).ConfigureAwait(false);
+        var result = await TryPublishPullRequestAsync(db, run, ctx, actor, cancellationToken).ConfigureAwait(false)
+            ?? PullRequestResult.Failed(PullRequestSkipReason(ctx) ?? "Pull requests are not configured.");
+        _notifier.Notify(run.Id);
+        return result;
+    }
+
+    /// <summary>Why no pull request can be opened for this project, or null when one can.</summary>
+    private string? PullRequestSkipReason(ProjectContext ctx) => ctx.Project switch
+    {
+        _ when _pullRequests is null || !_options.PullRequests.Enabled => "Pull requests are turned off (Factory:PullRequests:Enabled).",
+        null => "Runs outside a registered project do not open pull requests.",
+        { OpenPullRequests: false } => $"Opening pull requests is turned off for project '{ctx.Project.Name}'.",
+        { GitHubRepository: null or "" } => $"Project '{ctx.Project.Name}' has no GitHub repository set, so the branch was not pushed.",
+        _ => null,
+    };
+
+    /// <summary>
+    /// Pushes feat/&lt;ticket-id&gt; and opens (or updates) the pull request against the project's default branch, with the
+    /// agent versions in its description. A failure is recorded on the run and in the step log; it never fails the run.
+    /// Returns null when pull requests do not apply to this project.
+    /// </summary>
+    private async Task<PullRequestResult?> TryPublishPullRequestAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, string actor, CancellationToken ct)
+    {
+        var skip = PullRequestSkipReason(ctx);
+        if (skip is not null)
+        {
+            if (ctx.Project is not null && ctx.Project.OpenPullRequests)
+            {
+                await AddLogAsync(db, run, StepOutcome.Succeeded, "github", Clip($"Pull request not opened: {skip}", 2000), ct).ConfigureAwait(false);
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            }
+
+            return null;
+        }
+
+        var project = ctx.Project!;
+        var branch = run.DevResultJson is null ? BranchFor(run, null) : BranchFor(run, FactoryJson.Deserialize<DevResultArtifact>(run.DevResultJson).Branch);
+        RunVersionSnapshot? versions = null;
+        if (run.AgentVersionsJson is not null)
+        {
+            try
+            {
+                versions = FactoryJson.Deserialize<RunVersionSnapshot>(run.AgentVersionsJson);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // Shown as "not recorded" in the description.
+            }
+        }
+
+        var request = new PullRequestRequest(ctx.Paths.RepositoryRoot, project.GitHubRepository!, project.GitRemoteName, project.DefaultBranch, branch,
+            PullRequestBodyBuilder.Title(run), PullRequestBodyBuilder.Build(run, versions), project.DraftPullRequests);
+        PullRequestResult result;
+        try
+        {
+            result = await _pullRequests!.PublishAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            result = PullRequestResult.Failed(ex.Message);
+        }
+
+        run.PullRequestUpdatedUtc = UtcNow;
+        if (result.Succeeded)
+        {
+            run.PullRequestUrl = result.Url ?? run.PullRequestUrl;
+            run.PullRequestNumber = result.Number ?? run.PullRequestNumber;
+            run.PullRequestError = null;
+            await AddLogAsync(db, run, StepOutcome.Succeeded, actor == "system" ? "github" : actor,
+                Clip($"{(result.Created ? "Opened" : "Updated")} pull request {result.Url} ({branch} → {project.DefaultBranch}) in {project.GitHubRepository}.", 2000),
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            run.PullRequestError = Clip(result.Error ?? "Unknown error.", 2000);
+            await AddLogAsync(db, run, StepOutcome.Failed, actor == "system" ? "github" : actor,
+                Clip($"Could not push {branch} or open the pull request in {project.GitHubRepository}: {result.Error}", 2000), ct).ConfigureAwait(false);
+        }
+
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>The factory version and every agent in the project as the run starts, compared with .factory/manifest.json.</summary>
+    private async Task<RunVersionSnapshot> SnapshotVersionsAsync(ProjectContext ctx, CancellationToken ct)
+    {
+        var agents = await ProjectAssetService.SnapshotAgentsAsync(ctx.Paths.RepositoryRoot, ctx.Paths.AgentsDirectory, ct).ConfigureAwait(false);
+        ProjectManifest? manifest = null;
+        try
+        {
+            manifest = await ProjectManifest.ReadAsync(ctx.Paths.RepositoryRoot, ct).ConfigureAwait(false);
+        }
+        catch (InvalidDataException)
+        {
+            // An unreadable manifest is reported on the project's page; the run still records the agents' hashes.
+        }
+
+        return new RunVersionSnapshot
+        {
+            FactoryVersion = Projects.FactoryVersion.Build,
+            ManifestFactoryVersion = manifest?.FactoryVersion,
+            ProjectKey = ctx.Project?.Key,
+            CapturedUtc = UtcNow,
+            Agents = agents,
+        };
+    }
+
+    private static string DescribeVersions(RunVersionSnapshot versions)
+    {
+        var agents = versions.Agents.Count == 0
+            ? "no agent files found"
+            : string.Join(", ", versions.Agents.Select(a => $"{a.Name} {a.Version ?? "?"}{(a.ChangedLocally ? " (changed locally)" : "")}"));
+        return $"Factory {versions.FactoryVersion}; agents: {agents}.";
+    }
+
+    private static string? BaseBranch(ProjectContext ctx) => ctx.Project?.DefaultBranch;
+
+    private IReadOnlyList<string> BuildCommands(ProjectContext ctx) => ctx.Project?.BuildCommandList() ?? _options.Verification.Commands;
+
     private void EnqueueCuration(Guid? curationId)
     {
         if (curationId is { } id)
@@ -777,11 +955,13 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
     }
 
     /// <summary>Runs one agent, logs the call and returns the validated JSON, or fails the run and returns null.</summary>
-    private async Task<string?> RunAgentAsync(FactoryDbContext db, WorkflowRun run, string agent, ArtifactKind kind, string prompt, int attempt, CancellationToken ct)
+    private async Task<string?> RunAgentAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, string agent, ArtifactKind kind, string prompt, int attempt,
+        CancellationToken ct)
     {
         var started = UtcNow;
-        var result = await _agents.RunAsync(new AgentInvocation(run.Id, run.ItemId, run.Stage, agent, kind, prompt, attempt), ct).ConfigureAwait(false);
-        await LogAgentResultAsync(db, run, agent, attempt, prompt, started, result, ct).ConfigureAwait(false);
+        var result = await _agents.RunAsync(new AgentInvocation(run.Id, run.ItemId, run.Stage, agent, kind, prompt, attempt) { Paths = ctx.Paths }, ct)
+            .ConfigureAwait(false);
+        await LogAgentResultAsync(db, run, ctx, agent, attempt, prompt, started, result, ct).ConfigureAwait(false);
         if (result.Succeeded && result.OutputJson is not null)
         {
             return result.OutputJson;
@@ -791,12 +971,17 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         return null;
     }
 
-    private async Task LogAgentResultAsync(FactoryDbContext db, WorkflowRun run, string agent, int attempt, string prompt, DateTime started, AgentRunResult result, CancellationToken ct)
+    private async Task LogAgentResultAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, string agent, int attempt, string prompt, DateTime started,
+        AgentRunResult result, CancellationToken ct)
     {
+        // The agent file as it was when it ran: a project may edit its copy between runs (or mid-run).
+        var used = await ProjectAssetService.DescribeAgentAsync(ctx.Paths.AgentsDirectory, agent, ct).ConfigureAwait(false);
         var log = NewLog(run, await NextSequenceAsync(db, run, ct).ConfigureAwait(false),
             result.Succeeded ? StepOutcome.Succeeded : StepOutcome.Failed, "agent",
             result.Succeeded ? $"{agent} returned a valid {Describe(result)}" : result.Error);
         log.AgentName = agent;
+        log.AgentVersion = used?.Version is { } version ? Clip(version, 32) : null;
+        log.AgentSha256 = used?.Sha256;
         log.Attempt = attempt;
         log.InputText = prompt;
         log.OutputJson = result.OutputJson;

@@ -11,6 +11,10 @@ public sealed class WorkflowRun
 {
     public Guid Id { get; set; }
 
+    /// <summary>The registered project the item belongs to. Null for runs from before projects existed (factory root).</summary>
+    public Guid? ProjectId { get; set; }
+    public Projects.FactoryProject? Project { get; set; }
+
     public required string ItemId { get; set; }
     public required string ItemTitle { get; set; }
     public string? ItemType { get; set; }
@@ -54,6 +58,23 @@ public sealed class WorkflowRun
 
     /// <summary>Latest 00_memory_context.json: what pre-flight recall found before Intake / Planning.</summary>
     public string? MemoryContextJson { get; set; }
+
+    /// <summary>Factory version (with build metadata) that ran this run.</summary>
+    public string? FactoryVersion { get; set; }
+
+    /// <summary>
+    /// <see cref="Projects.RunVersionSnapshot"/> as JSON: each agent's name, version and SHA-256 when the run started,
+    /// and whether it was changed locally. Also written to .sdlc/runs/&lt;runId&gt;/run_versions.json and the PR description.
+    /// </summary>
+    public string? AgentVersionsJson { get; set; }
+
+    /// <summary>The pull request the factory opened in the project's repository.</summary>
+    public string? PullRequestUrl { get; set; }
+    public int? PullRequestNumber { get; set; }
+
+    /// <summary>Why the last attempt to push the branch or open the pull request failed (cleared on success).</summary>
+    public string? PullRequestError { get; set; }
+    public DateTime? PullRequestUpdatedUtc { get; set; }
 
     public long TotalInputTokens { get; set; }
     public long TotalOutputTokens { get; set; }

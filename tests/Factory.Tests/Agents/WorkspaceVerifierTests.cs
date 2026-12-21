@@ -13,13 +13,14 @@ public sealed class WorkspaceVerifierTests : IDisposable
 
     public void Dispose() => _root.Dispose();
 
-    private CommandWorkspaceVerifier Verifier() =>
-        new(_process, new FactoryPaths(_root.Path, _options), Options.Create(_options));
+    private CommandWorkspaceVerifier Verifier() => new(_process, Options.Create(_options));
+
+    private WorkspaceTarget Target => new(new FactoryPaths(_root.Path, _options).WorkspaceDirectory);
 
     [Fact]
     public async Task RunsBuildThenTest_InWorkspace_WithoutAShell()
     {
-        var result = await Verifier().VerifyAsync(Guid.NewGuid(), CancellationToken.None);
+        var result = await Verifier().VerifyAsync(Guid.NewGuid(), Target, CancellationToken.None);
 
         Assert.True(result.Succeeded);
         Assert.Equal(2, _process.Specs.Count);
@@ -35,7 +36,7 @@ public sealed class WorkspaceVerifierTests : IDisposable
         _process.Results.Enqueue(new ProcessResult(1,
             "Restored.\nSales.razor(42,17): error CS0103: The name '_region' does not exist\nBuild FAILED.", "", TimeSpan.FromSeconds(3), false));
 
-        var result = await Verifier().VerifyAsync(Guid.NewGuid(), CancellationToken.None);
+        var result = await Verifier().VerifyAsync(Guid.NewGuid(), Target, CancellationToken.None);
 
         Assert.False(result.Succeeded);
         Assert.Equal("dotnet build --nologo", result.Command);
@@ -49,7 +50,7 @@ public sealed class WorkspaceVerifierTests : IDisposable
     {
         _options.Verification.Enabled = false;
 
-        var result = await Verifier().VerifyAsync(Guid.NewGuid(), CancellationToken.None);
+        var result = await Verifier().VerifyAsync(Guid.NewGuid(), Target, CancellationToken.None);
 
         Assert.True(result.Succeeded);
         Assert.Empty(_process.Specs);
@@ -60,7 +61,7 @@ public sealed class WorkspaceVerifierTests : IDisposable
     {
         _process.Results.Enqueue(new ProcessResult(-1, "", "", TimeSpan.FromSeconds(900), TimedOut: true));
 
-        var result = await Verifier().VerifyAsync(Guid.NewGuid(), CancellationToken.None);
+        var result = await Verifier().VerifyAsync(Guid.NewGuid(), Target, CancellationToken.None);
 
         Assert.False(result.Succeeded);
         Assert.Contains("Timed out", result.Output, StringComparison.Ordinal);

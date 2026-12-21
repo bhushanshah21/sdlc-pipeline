@@ -12,5 +12,7 @@
     <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <Deterministic>true</Deterministic>
+    <!-- The factory version recorded in every project manifest and every run. Bump it with each release. -->
+    <Version>0.4.0</Version>
   </PropertyGroup>
 </Project>

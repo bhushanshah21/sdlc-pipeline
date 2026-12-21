@@ -1,9 +1,12 @@
+using Factory.Orchestrator.Projects;
 using Microsoft.EntityFrameworkCore;
 
 namespace Factory.Orchestrator.Persistence;
 
 public sealed class FactoryDbContext(DbContextOptions<FactoryDbContext> options) : DbContext(options)
 {
+    public DbSet<FactoryProject> Projects => Set<FactoryProject>();
+
     public DbSet<WorkflowRun> Runs => Set<WorkflowRun>();
 
     public DbSet<WorkflowStepLog> StepLogs => Set<WorkflowStepLog>();
@@ -15,6 +18,23 @@ public sealed class FactoryDbContext(DbContextOptions<FactoryDbContext> options)
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("factory");
+
+        modelBuilder.Entity<FactoryProject>(project =>
+        {
+            project.ToTable("Projects");
+            project.HasKey(p => p.Id);
+            project.Property(p => p.Key).HasMaxLength(64).IsRequired();
+            project.Property(p => p.Name).HasMaxLength(128).IsRequired();
+            project.Property(p => p.LocalPath).HasMaxLength(1024).IsRequired();
+            project.Property(p => p.GitHubRepository).HasMaxLength(256);
+            project.Property(p => p.GitRemoteName).HasMaxLength(64).IsRequired();
+            project.Property(p => p.DefaultBranch).HasMaxLength(128).IsRequired();
+            project.Property(p => p.BuildCommands).HasMaxLength(2000);
+            project.Property(p => p.QaAppProject).HasMaxLength(512);
+            project.Property(p => p.InstalledFactoryVersion).HasMaxLength(64);
+            project.Property(p => p.CreatedBy).HasMaxLength(128).IsRequired();
+            project.HasIndex(p => p.Key).IsUnique();
+        });
 
         modelBuilder.Entity<WorkflowRun>(run =>
         {
@@ -31,10 +51,20 @@ public sealed class FactoryDbContext(DbContextOptions<FactoryDbContext> options)
             run.Property(r => r.CreatedBy).HasMaxLength(128).IsRequired();
             run.Property(r => r.TotalCostUsd).HasPrecision(18, 6);
             run.Property(r => r.ConcurrencyStamp).IsConcurrencyToken();
+            run.Property(r => r.FactoryVersion).HasMaxLength(128);
+            run.Property(r => r.PullRequestUrl).HasMaxLength(512);
+            run.Property(r => r.PullRequestError).HasMaxLength(2000);
 
             run.HasIndex(r => r.Stage);
             run.HasIndex(r => r.ItemId);
             run.HasIndex(r => r.UpdatedUtc);
+            run.HasIndex(r => new { r.ProjectId, r.ItemId });
+
+            // Restrict: a project with runs cannot be deleted (archive it instead).
+            run.HasOne(r => r.Project)
+                .WithMany()
+                .HasForeignKey(r => r.ProjectId)
+                .OnDelete(DeleteBehavior.Restrict);
 
             run.HasMany(r => r.Steps)
                 .WithOne(s => s.Run)
@@ -49,6 +79,8 @@ public sealed class FactoryDbContext(DbContextOptions<FactoryDbContext> options)
             step.Property(s => s.Stage).HasConversion<string>().HasMaxLength(32);
             step.Property(s => s.Outcome).HasConversion<string>().HasMaxLength(32);
             step.Property(s => s.AgentName).HasMaxLength(64);
+            step.Property(s => s.AgentVersion).HasMaxLength(32);
+            step.Property(s => s.AgentSha256).HasMaxLength(64);
             step.Property(s => s.Actor).HasMaxLength(128).IsRequired();
             step.Property(s => s.Message).HasMaxLength(2000);
             step.Property(s => s.AgentSessionId).HasMaxLength(128);

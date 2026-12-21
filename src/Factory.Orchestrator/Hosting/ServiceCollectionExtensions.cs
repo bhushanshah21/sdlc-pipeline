@@ -5,6 +5,7 @@ using Factory.Orchestrator.Configuration;
 using Factory.Orchestrator.Intake;
 using Factory.Orchestrator.Memory;
 using Factory.Orchestrator.Persistence;
+using Factory.Orchestrator.Projects;
 using Factory.Orchestrator.Workflow;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -36,17 +37,22 @@ public static class ServiceCollectionExtensions
             sql.EnableRetryOnFailure(maxRetryCount: 5);
         }));
 
-        // Intake: swap this registration for a Jira/Freshdesk MCP-backed IIntakeProvider later.
-        services.AddSingleton(sp => new MarkdownIntakeProvider(
-            sp.GetRequiredService<FactoryPaths>(),
-            sp.GetRequiredService<IOptions<FactoryOptions>>().Value,
-            sp.GetRequiredService<ILogger<MarkdownIntakeProvider>>()));
-        services.AddSingleton<IIntakeProvider>(sp => sp.GetRequiredService<MarkdownIntakeProvider>());
-        services.AddSingleton<IBacklogAuthoring>(sp => sp.GetRequiredService<MarkdownIntakeProvider>());
-        services.AddSingleton<IBacklogChangeSource>(sp => sp.GetRequiredService<MarkdownIntakeProvider>());
+        // Projects: every run belongs to a registered project repository with its own backlog/ (Markdown intake).
+        // To move a project off Markdown, give RegistryProjectContextProvider a Jira/Freshdesk MCP-backed IIntakeProvider.
+        services.AddSingleton<RegistryProjectContextProvider>();
+        services.AddSingleton<IProjectContextProvider>(sp => sp.GetRequiredService<RegistryProjectContextProvider>());
+        services.AddSingleton(sp => new FactoryAssetCatalog(sp.GetRequiredService<FactoryPaths>(), sp.GetRequiredService<IOptions<FactoryOptions>>().Value));
+        services.AddSingleton(sp => new ProjectAssetService(sp.GetRequiredService<FactoryAssetCatalog>(), sp.GetService<TimeProvider>()));
+        services.AddSingleton<ProjectRegistry>();
+        services.AddSingleton<GhCliPullRequestPublisher>();
+        services.AddSingleton<IPullRequestPublisher>(sp =>
+            sp.GetRequiredService<IOptions<FactoryOptions>>().Value.PullRequests.Enabled
+                ? sp.GetRequiredService<GhCliPullRequestPublisher>()
+                : new DisabledPullRequestPublisher());
+        services.AddSingleton<IIntakeProvider>(NullIntakeProvider.Instance);
 
         services.AddSingleton<IArtifactSchemaValidator, JsonSchemaArtifactValidator>();
-        services.AddSingleton<IArtifactStore, FileArtifactStore>();
+        services.AddSingleton<IArtifactStore>(sp => new FileArtifactStore(sp.GetRequiredService<IProjectContextProvider>()));
         services.AddSingleton<IProcessRunner, ProcessRunner>();
         services.AddSingleton<ClaudeAgentRunner>();
         services.AddSingleton<SimulatedAgentRunner>();

@@ -1,12 +1,17 @@
 namespace Factory.Orchestrator.Configuration;
 
-/// <summary>Absolute, resolved locations of every folder the factory reads or writes.</summary>
+/// <summary>
+/// Absolute, resolved locations of every folder the factory reads or writes for one repository.
+/// For a registered project <see cref="RepositoryRoot"/> is the project repository (see
+/// <see cref="Projects.ProjectPaths.For"/>) and <see cref="FactoryRoot"/> stays the factory, where the tools live.
+/// </summary>
 public sealed class FactoryPaths
 {
-    public FactoryPaths(string repositoryRoot, FactoryOptions? options = null)
+    public FactoryPaths(string repositoryRoot, FactoryOptions? options = null, string? factoryRoot = null)
     {
         options ??= new FactoryOptions();
         RepositoryRoot = Path.GetFullPath(repositoryRoot);
+        FactoryRoot = Path.GetFullPath(factoryRoot ?? repositoryRoot);
         BacklogDirectory = Resolve(options.BacklogPath);
         WorkspaceDirectory = Resolve(options.WorkspacePath);
         RunsDirectory = Resolve(options.RunsPath);
@@ -15,6 +20,12 @@ public sealed class FactoryPaths
     }
 
     public string RepositoryRoot { get; }
+
+    /// <summary>The factory repository (tools/, templates/, .sdlc/schemas). Equals <see cref="RepositoryRoot"/> outside projects.</summary>
+    public string FactoryRoot { get; }
+
+    /// <summary>True when the agents work in a registered project repository rather than in the factory itself.</summary>
+    public bool IsProjectRepository => !string.Equals(RepositoryRoot, FactoryRoot, StringComparison.OrdinalIgnoreCase);
     public string BacklogDirectory { get; }
     public string WorkspaceDirectory { get; }
     public string RunsDirectory { get; }
@@ -31,12 +42,21 @@ public sealed class FactoryPaths
     public string QaAuditDirectory(Guid runId, int reviewCycle, int devAttempt) =>
         Path.GetFullPath(Path.Combine(RunDirectory(runId), QaAuditRelativeDirectory(reviewCycle, devAttempt)));
 
-    /// <summary>tools/playwright-audit/audit.mjs at the repository root.</summary>
-    public string AuditToolScript => Path.Combine(RepositoryRoot, "tools", "playwright-audit", "audit.mjs");
+    /// <summary>tools/playwright-audit/audit.mjs in the factory (never copied into projects).</summary>
+    public string AuditToolScript => Path.Combine(FactoryRoot, "tools", "playwright-audit", "audit.mjs");
 
     /// <summary>Path relative to the repository root with forward slashes, for prompts and logs.</summary>
     public string Relative(string absolutePath) =>
         Path.GetRelativePath(RepositoryRoot, absolutePath).Replace('\\', '/');
+
+    /// <summary>Relative to the repository root when inside it, otherwise the absolute path (e.g. factory tools).</summary>
+    public string Display(string absolutePath)
+    {
+        var relative = Path.GetRelativePath(RepositoryRoot, absolutePath);
+        return relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative)
+            ? Path.GetFullPath(absolutePath)
+            : relative.Replace('\\', '/');
+    }
 
     private string Resolve(string path) =>
         Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(RepositoryRoot, path));

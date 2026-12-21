@@ -27,6 +27,16 @@ else
         {
             <MudChip T="string" Color="Color.Info" Icon="@Icons.Material.Filled.Autorenew">Agent running</MudChip>
         }
+        @if (_run.Project is not null)
+        {
+            <MudChip T="string" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.FolderSpecial" Href="@($"projects/{_run.Project.Id}")">@_run.Project.Name</MudChip>
+        }
+        @if (_run.PullRequestUrl is not null)
+        {
+            <MudChip T="string" Variant="Variant.Outlined" Color="Color.Primary" Icon="@Icons.Custom.Brands.GitHub" Href="@_run.PullRequestUrl" Target="_blank">
+                Pull request @(_run.PullRequestNumber is { } n ? $"#{n}" : "")
+            </MudChip>
+        }
     </MudStack>
 
     <div aria-live="polite" class="visually-hidden">Dev attempt @_run.DevAttempts of @WorkflowLimits.MaxDevAttempts, review cycle @_run.ReviewCycles of @WorkflowLimits.MaxReviewCycles.</div>
@@ -80,6 +90,21 @@ else
                         <MudText Typo="Typo.body2" Class="mb-2">
                             Parallel review: @tally.Critical Critical, @tally.Warning Warning, @tally.Suggestion Suggestion.
                         </MudText>
+                    }
+                    @if (_run.PullRequestUrl is not null)
+                    {
+                        <MudText Typo="Typo.body2" Class="mb-2">
+                            Pull request: <MudLink Href="@_run.PullRequestUrl" Target="_blank">@_run.PullRequestUrl</MudLink>
+                        </MudText>
+                    }
+                    @if (_run.PullRequestError is not null)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" role="alert">The pull request could not be opened: @_run.PullRequestError</MudAlert>
+                    }
+                    @if (_run.Project is { OpenPullRequests: true, GitHubRepository: not null })
+                    {
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Custom.Brands.GitHub" Class="mb-2"
+                                   Disabled="_busy" OnClick="PublishAsync">@(_run.PullRequestUrl is null ? "Push branch and open pull request" : "Push branch and update pull request")</MudButton>
                     }
                     <MudTextField T="string" @bind-Value="_comment" Label="Approval comment (optional)" Variant="Variant.Outlined" Class="mb-2" />
                     <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.DoneAll"
@@ -241,7 +266,13 @@ else
                     <MudTd DataLabel="Outcome">
                         <MudChip T="string" Size="Size.Small" Color="@OutcomeColor(context.Outcome)">@context.Outcome</MudChip>
                     </MudTd>
-                    <MudTd DataLabel="Agent / actor">@(context.AgentName ?? context.Actor)</MudTd>
+                    <MudTd DataLabel="Agent / actor">
+                        @(context.AgentName ?? context.Actor)
+                        @if (context.AgentVersion is not null)
+                        {
+                            <MudText Typo="Typo.caption" HtmlTag="span" title="@($"SHA-256 {context.AgentSha256}")"> v@(context.AgentVersion)</MudText>
+                        }
+                    </MudTd>
                     <MudTd DataLabel="Duration">@(context.DurationMs > 0 ? $"{context.DurationMs / 1000.0:0.0}s" : "")</MudTd>
                     <MudTd DataLabel="Tokens">@(context.InputTokens + context.OutputTokens > 0 ? $"{context.InputTokens:N0} / {context.OutputTokens:N0}" : "")</MudTd>
                     <MudTd DataLabel="Message">
@@ -298,6 +329,9 @@ else
                 </ChildRowContent>
             </MudTable>
         </MudTabPanel>
+        <MudTabPanel Text="Versions">
+            <RunVersions Snapshot="_versions" FactoryVersion="@_run.FactoryVersion" />
+        </MudTabPanel>
     </MudTabs>
 }
 
@@ -313,6 +347,7 @@ else
     private ReviewReportArtifact? _review;
     private ReworkInstructionsArtifact? _rework;
     private MemoryContextArtifact? _memory;
+    private Factory.Orchestrator.Projects.RunVersionSnapshot? _versions;
     private IReadOnlyList<MemoryCuration> _curations = [];
     private int _tab = -1;
     private string? _error;
@@ -346,6 +381,7 @@ else
             _review = TryParse<ReviewReportArtifact>(_run.ReviewJson);
             _rework = TryParse<ReworkInstructionsArtifact>(_run.ReworkJson);
             _memory = TryParse<MemoryContextArtifact>(_run.MemoryContextJson);
+            _versions = TryParse<Factory.Orchestrator.Projects.RunVersionSnapshot>(_run.AgentVersionsJson);
             _curations = await Memory.GetCurationsAsync(RunId);
             if (_tab < 0)
             {
@@ -355,7 +391,7 @@ else
 
             _crumbs =
             [
-                new BreadcrumbItem("Pipeline", href: "pipeline"),
+                new BreadcrumbItem("Pipeline", href: _run.ProjectId is { } project ? $"pipeline?project={project}" : "pipeline"),
                 new BreadcrumbItem(_run.ItemId, href: null, disabled: true),
             ];
             if (selectResumeStage)
@@ -372,6 +408,15 @@ else
     private Task ApproveAsync() => ActAsync(() => Engine.ApproveAsync(RunId, Environment.UserName, _comment), "Approved.");
 
     private Task RejectAsync() => ActAsync(() => Engine.RejectAsync(RunId, Environment.UserName, _feedback!), "Rejected and sent back with your feedback.");
+
+    private Task PublishAsync() => ActAsync(async () =>
+    {
+        var result = await Engine.PublishPullRequestAsync(RunId, Environment.UserName);
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException(result.Error ?? "The pull request could not be opened.");
+        }
+    }, "Branch pushed and pull request updated.");
 
     private Task ResumeAtAsync(WorkflowStage stage) => ActAsync(() => Engine.ResumeFromStepAsync(RunId, stage, Environment.UserName),
         $"Resuming at {stage.ToDisplayName()}.");

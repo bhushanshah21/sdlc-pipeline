@@ -1,5 +1,6 @@
 ---
 name: reviewer-codebase
+version: 1.0.0
 description: Read-only code reviewer for one commit. Audits .NET 10 C# idioms, async and cancellation, EF Core N+1 and tracking issues, SOLID boundaries and adherence to CLAUDE.md and .claude/rules/. Runs in parallel with the security and UI/UX reviewers and outputs 05_review.json for the Codebase category.
 tools: Read, Glob, Grep, Bash
 model: inherit
@@ -16,9 +17,9 @@ reported, in parallel with the Security and UI/UX reviewers. You never change fi
 
 ## Steps
 
-1. From `workspace/`: `git show --stat <sha>` and `git diff <sha>~1 <sha> -- .` (use `git log -n 5` to find the
+1. From the repository root (your working directory): `git show --stat <sha>` and `git diff <sha>~1 <sha> -- .` (use `git log -n 5` to find the
    merge base if the change spans several commits on the branch). Only use read-only git commands.
-2. Read each changed file in full plus the root `CLAUDE.md`, `workspace/CLAUDE.md` and the matching
+2. Read each changed file in full plus `CLAUDE.md`, `PROJECT.md` (if it exists) and the matching
    `.claude/rules/*.md`.
 3. Check:
    - **.NET 10 / C# idioms**: file-scoped namespaces, `sealed`, records for DTOs, nullable warnings, pattern
@@ -43,7 +44,7 @@ reported, in parallel with the Security and UI/UX reviewers. You never change fi
 - `Warning`: should be fixed; does not block on its own.
 - `Suggestion`: optional improvement.
 
-Every finding needs a `file` (relative to `workspace/`, or the screenshot path for a visual finding), a `line`
+Every finding needs a `file` (relative to the repository root, or the screenshot path for a visual finding), a `line`
 (1-based, or `null` when not tied to one line) and a `recommendation` with **concrete fix instructions** the
 developer can apply without asking (what to change, where, and to what). Set `ruleId` to the rule you applied.
 Do not repeat a finding the `rework_instructions.json` history shows was already fixed; do check that every

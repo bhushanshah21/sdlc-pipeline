@@ -6,7 +6,8 @@ public sealed class FactoryOptions
     public const string SectionName = "Factory";
 
     /// <summary>
-    /// Repository root that holds backlog/, workspace/, .sdlc/ and .claude/.
+    /// The factory repository root (templates/, tools/, .sdlc/schemas). Projects live in their own repositories, registered
+    /// in the dashboard. BacklogPath, WorkspacePath, RunsPath and AgentsPath only apply to runs from before projects existed.
     /// Relative paths resolve against the app's content root. When empty, the root is found by
     /// walking up from the content root until EnterpriseFactory.sln or a .sdlc folder is found.
     /// </summary>
@@ -21,6 +22,9 @@ public sealed class FactoryOptions
     public string SchemasPath { get; set; } = ".sdlc/schemas";
 
     public string AgentsPath { get; set; } = ".claude/agents";
+
+    /// <summary>Master copies installed into projects (CLAUDE.md, .claude/agents, .claude/rules), relative to the factory root.</summary>
+    public string TemplatesPath { get; set; } = "templates/project";
 
     /// <summary>Watch backlog/ with a FileSystemWatcher so the dashboard refreshes on its own.</summary>
     public bool WatchBacklog { get; set; } = true;
@@ -41,6 +45,9 @@ public sealed class FactoryOptions
 
     /// <summary>Episodic memory: pre-flight recall, the post-approval curator, Qdrant and embeddings.</summary>
     public Memory.MemoryOptions Memory { get; set; } = new();
+
+    /// <summary>Pushing feature branches and opening pull requests in project repositories.</summary>
+    public Projects.PullRequestOptions PullRequests { get; set; } = new();
 }
 
 public sealed class VerificationOptions
@@ -56,7 +63,7 @@ public sealed class VerificationOptions
 
 public sealed class QaAuditOptions
 {
-    /// <summary>Project (relative to workspace/) the QA agent starts before the audit.</summary>
+    /// <summary>Project (relative to the project repository root) the QA agent starts before the audit. A project can override it.</summary>
     public string AppProject { get; set; } = "SampleApp/SampleApp.csproj";
 
     /// <summary>Loopback URL the app is started on for the audit.</summary>

@@ -31,21 +31,27 @@ public sealed class MemoryExplorer(
     public Task<MemoryStoreHealth> CheckHealthAsync(CancellationToken cancellationToken = default) => store.CheckHealthAsync(cancellationToken);
 
     /// <summary>Similarity search across both collections; with an empty query, lists what is stored.</summary>
-    public async Task<MemorySearchResult> SearchAsync(string? query, int limit = 10, CancellationToken cancellationToken = default)
+    public async Task<MemorySearchResult> SearchAsync(string? query, int limit = 10, CancellationToken cancellationToken = default) =>
+        await SearchAsync(query, null, limit, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Same, limited to the memories of one project (<paramref name="projectKey"/> null: every project).</summary>
+    public async Task<MemorySearchResult> SearchAsync(string? query, string? projectKey, int limit = 10, CancellationToken cancellationToken = default)
     {
+        var filter = projectKey is null ? null : new MemoryFilter(projectKey);
         try
         {
             IReadOnlyList<MemoryHit> runs, lessons;
             if (string.IsNullOrWhiteSpace(query))
             {
-                runs = await store.ListAsync(MemoryCollection.CompletedRuns, limit, cancellationToken).ConfigureAwait(false);
-                lessons = await store.ListAsync(MemoryCollection.LessonsLearned, limit, cancellationToken).ConfigureAwait(false);
+                runs = await store.ListAsync(MemoryCollection.CompletedRuns, limit, filter, cancellationToken).ConfigureAwait(false);
+                lessons = await store.ListAsync(MemoryCollection.LessonsLearned, limit, filter, cancellationToken).ConfigureAwait(false);
             }
             else
             {
                 var vector = await embedder.EmbedAsync(query, EmbeddingPurpose.Query, cancellationToken).ConfigureAwait(false);
-                runs = await store.SearchAsync(MemoryCollection.CompletedRuns, MemoryVectors.Content, vector, limit, cancellationToken).ConfigureAwait(false);
-                lessons = await store.SearchAsync(MemoryCollection.LessonsLearned, MemoryVectors.Content, vector, limit, cancellationToken).ConfigureAwait(false);
+                runs = await store.SearchAsync(MemoryCollection.CompletedRuns, MemoryVectors.Content, vector, limit, filter, cancellationToken).ConfigureAwait(false);
+                lessons = await store.SearchAsync(MemoryCollection.LessonsLearned, MemoryVectors.Content, vector, limit, filter, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             var runList = MemoryPayload.Read<CompletedRunMemory>(runs);

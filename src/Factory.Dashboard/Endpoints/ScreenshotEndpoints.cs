@@ -1,4 +1,4 @@
-using Factory.Orchestrator.Configuration;
+using Factory.Orchestrator.Projects;
 
 namespace Factory.Dashboard.Endpoints;
 
@@ -16,9 +16,20 @@ public static class ScreenshotEndpoints
 
     public static IEndpointRouteBuilder MapRunScreenshots(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet(RoutePrefix + "/{runId:guid}/{**path}", (Guid runId, string? path, FactoryPaths paths, HttpContext http) =>
+        endpoints.MapGet(RoutePrefix + "/{runId:guid}/{**path}", async (Guid runId, string? path, IProjectContextProvider projects, HttpContext http) =>
         {
-            if (!TryResolve(paths.RunDirectory(runId), path, out var file))
+            // Each run's files live in its own project's .sdlc/runs/<runId>/.
+            ProjectContext context;
+            try
+            {
+                context = await projects.ForRunAsync(runId, http.RequestAborted).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is KeyNotFoundException or DirectoryNotFoundException)
+            {
+                return Results.NotFound();
+            }
+
+            if (!TryResolve(context.Paths.RunDirectory(runId), path, out var file))
             {
                 return Results.NotFound();
             }

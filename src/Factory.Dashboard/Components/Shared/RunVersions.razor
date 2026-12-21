@@ -1,0 +1,51 @@
+@using Factory.Orchestrator.Projects
+
+@* Which factory version and which agent versions (with content hashes) a run used. *@
+@if (Snapshot is null)
+{
+    <MudText Typo="Typo.body2"><em>No versions were recorded for this run (it started before the factory recorded them).</em></MudText>
+}
+else
+{
+    <MudText Typo="Typo.body2" Class="mb-2">
+        Factory <strong>@(FactoryVersion ?? Snapshot.FactoryVersion)</strong>
+        @if (Snapshot.ManifestFactoryVersion is not null)
+        {
+            <span>· project files installed by factory <strong>@Snapshot.ManifestFactoryVersion</strong> (<code>.factory/manifest.json</code>)</span>
+        }
+        · captured @Snapshot.CapturedUtc.ToLocalTime().ToString("g")
+    </MudText>
+    <MudSimpleTable Dense="true" aria-label="Agent versions used by this run">
+        <thead><tr><th scope="col">Agent</th><th scope="col">Version</th><th scope="col">SHA-256</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+            @foreach (var agent in Snapshot.Agents)
+            {
+                <tr>
+                    <td>@agent.Name</td>
+                    <td>@(agent.Version ?? "none")</td>
+                    <td><code title="@agent.Sha256">@agent.ShortSha</code></td>
+                    <td>
+                        @if (!agent.Tracked)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Info">Not from the factory</MudChip>
+                        }
+                        else if (agent.ChangedLocally)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning">Changed locally (installed @(agent.InstalledVersion ?? "?"))</MudChip>
+                        }
+                        else
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Success">As installed</MudChip>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </MudSimpleTable>
+}
+
+@code {
+    [Parameter] public RunVersionSnapshot? Snapshot { get; set; }
+
+    [Parameter] public string? FactoryVersion { get; set; }
+}

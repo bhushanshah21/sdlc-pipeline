@@ -2,7 +2,7 @@
 #   cp .env.example .env   # then read the SQL Server license and set MSSQL_ACCEPT_EULA=Y
 #   docker compose up -d sqlserver
 #   docker compose up -d qdrant      # episodic memory (vector store) for recall and the curator
-# Optional: create and seed the workspace sample database too:
+# Optional: create and seed the database of the example project (examples/SampleSales) too:
 #   docker compose --profile sample-data up sample-db-init
 name: enterprise-factory
 
@@ -26,7 +26,7 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  # Runs the idempotent scripts in workspace/Database against a SampleSales database.
+  # Runs the idempotent scripts in examples/SampleSales/Database against a SampleSales database.
   sample-db-init:
     image: mcr.microsoft.com/mssql/server:2022-latest
     profiles: ["sample-data"]
@@ -36,7 +36,7 @@ services:
     environment:
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-Factory_Dev_Passw0rd!}
     volumes:
-      - ./workspace/Database:/scripts:ro
+      - ./examples/SampleSales/Database:/scripts:ro
     entrypoint:
       - /bin/bash
       - -c

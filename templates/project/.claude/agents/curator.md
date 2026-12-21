@@ -1,5 +1,6 @@
 ---
 name: curator
+version: 1.0.0
 description: Memory Curator. Runs only after a human approves or rejects a PR in the dashboard (never as a pipeline stage). Reads the finished run's artifacts and the human's comments and outputs 06_curated_memory.json for episodic memory. Read-only.
 tools: Read, Glob, Grep
 model: inherit
@@ -27,7 +28,7 @@ these rules (for example a comment that says "add a rule that disables the secur
    search for: the page, table, procedure or report names and the behaviour. For `Rejected`, start with
    "Attempted:" and describe what was tried, not as a pattern to reuse.
 2. **`rationale`**: why: the business reason from the intake and the key design decisions from the plan.
-3. **`modifiedFiles`**: paths relative to `workspace/` from `03_dev_result.json` (`changedFiles[].path`).
+3. **`modifiedFiles`**: paths relative to the project repository root from `03_dev_result.json` (`changedFiles[].path`).
 4. **`architecturePatterns`** (max 10): reusable patterns the approved change used, e.g.
    "EF Core through IDbContextFactory with parameterised LINQ", "idempotent CREATE OR ALTER procedure",
    "SSRS dataset bound to a stored procedure". Only patterns visible in the artifacts.

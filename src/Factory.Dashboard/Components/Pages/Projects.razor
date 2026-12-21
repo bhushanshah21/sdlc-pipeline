@@ -1,0 +1,135 @@
+@page "/projects"
+@using Factory.Orchestrator.Projects
+@inject ProjectRegistry Registry
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>Projects · Enterprise Factory</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" GutterBottom="true">Projects</MudText>
+<MudText Typo="Typo.body1" Class="mb-4">
+    The factory builds separate project repositories. Register a local clone, install the factory's agents in it (they are copied into
+    the repository with their versions in <code>.factory/manifest.json</code>), and every run, branch and pull request stays in that repository.
+</MudText>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4" role="alert">@_error</MudAlert>
+}
+
+<MudGrid Spacing="3">
+    <MudItem xs="12" lg="7">
+        <MudPaper Class="pa-4" Elevation="1">
+            <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Registered projects (@_projects.Count)</MudText>
+            <MudTable Items="_projects" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Loading="_loading" aria-label="Registered projects">
+                <HeaderContent>
+                    <MudTh>Name</MudTh>
+                    <MudTh>Local clone</MudTh>
+                    <MudTh>GitHub</MudTh>
+                    <MudTh>Agents</MudTh>
+                    <MudTh><span class="sr-only">Actions</span></MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="Name"><strong>@context.Name</strong><br /><MudText Typo="Typo.caption">@context.Key</MudText></MudTd>
+                    <MudTd DataLabel="Local clone"><code>@context.LocalPath</code></MudTd>
+                    <MudTd DataLabel="GitHub">@(context.GitHubRepository ?? "not set")</MudTd>
+                    <MudTd DataLabel="Agents">
+                        @if (context.InstalledFactoryVersion is null)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning">Not installed</MudChip>
+                        }
+                        else
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Success">Factory @context.InstalledFactoryVersion</MudChip>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Actions">
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="@($"projects/{context.Id}")">Open</MudButton>
+                    </MudTd>
+                </RowTemplate>
+                <NoRecordsContent>
+                    <MudText>No projects yet. Register one with the form.</MudText>
+                </NoRecordsContent>
+            </MudTable>
+            <MudText Typo="Typo.caption" HtmlTag="div" Class="mt-2">This factory is version @FactoryVersion.Current.</MudText>
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" lg="5">
+        <MudPaper Class="pa-4" Elevation="1">
+            <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Register a project</MudText>
+            <MudText Typo="Typo.body2" Class="mb-3">The folder must be the root of a git repository outside the factory folder.</MudText>
+            <ProjectForm Model="_model" Busy="_busy" SubmitText="Register project" OnSubmit="RegisterAsync" OnDetect="DetectAsync" />
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+@code {
+    private IReadOnlyList<FactoryProject> _projects = [];
+    private readonly ProjectFormModel _model = new();
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            _projects = await Registry.ListAsync(includeArchived: true);
+            _error = null;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load the projects: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task DetectAsync()
+    {
+        var info = await Registry.DetectGitAsync(_model.LocalPath ?? "", string.IsNullOrWhiteSpace(_model.GitRemoteName) ? "origin" : _model.GitRemoteName);
+        if (!info.IsRepository)
+        {
+            Snackbar.Add("That folder is not a git repository.", Severity.Warning);
+            return;
+        }
+
+        _model.GitHubRepository = info.GitHubRepository ?? _model.GitHubRepository;
+        _model.DefaultBranch = info.DefaultBranch ?? _model.DefaultBranch;
+        if (string.IsNullOrWhiteSpace(_model.Name))
+        {
+            _model.Name = Path.GetFileName(Path.TrimEndingDirectorySeparator(_model.LocalPath ?? ""));
+        }
+
+        Snackbar.Add(info.GitHubRepository is null ? "Git repository found; no GitHub remote." : $"Found {info.GitHubRepository}.", Severity.Info);
+    }
+
+    private async Task RegisterAsync()
+    {
+        _busy = true;
+        try
+        {
+            var project = await Registry.RegisterAsync(_model.ToRegistration(), Environment.UserName);
+            Snackbar.Add($"Registered {project.Name}. Install the factory's agents next.", Severity.Success);
+            Nav.NavigateTo($"projects/{project.Id}");
+        }
+        catch (ProjectValidationException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Could not register the project: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

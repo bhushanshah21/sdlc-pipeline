@@ -16,19 +16,28 @@ public sealed record RunSummary(
     int DevAttempts,
     int ReviewCycles,
     string? LastError,
-    DateTime UpdatedUtc);
+    DateTime UpdatedUtc,
+    Guid? ProjectId = null,
+    string? ProjectName = null,
+    string? PullRequestUrl = null);
 
 /// <summary>Read-only queries for the dashboard (no tracking).</summary>
 public sealed class WorkflowQueries(IDbContextFactory<FactoryDbContext> dbFactory)
 {
-    public async Task<IReadOnlyList<RunSummary>> GetRunsAsync(int take = 200, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<RunSummary>> GetRunsAsync(int take = 200, CancellationToken cancellationToken = default) =>
+        await GetRunsAsync(null, take, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Latest runs, optionally only those of one project.</summary>
+    public async Task<IReadOnlyList<RunSummary>> GetRunsAsync(Guid? projectId, int take = 200, CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         return await db.Runs.AsNoTracking()
+            .Where(r => projectId == null || r.ProjectId == projectId)
             .OrderByDescending(r => r.UpdatedUtc)
             .Take(take)
             .Select(r => new RunSummary(r.Id, r.ItemId, r.ItemTitle, r.ItemType, r.ItemPriority, r.Stage, r.FailedAtStage,
-                r.IsExecuting, r.DevAttempts, r.ReviewCycles, r.LastError, r.UpdatedUtc))
+                r.IsExecuting, r.DevAttempts, r.ReviewCycles, r.LastError, r.UpdatedUtc, r.ProjectId, r.Project != null ? r.Project.Name : null,
+                r.PullRequestUrl))
             .ToListAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -36,16 +45,21 @@ public sealed class WorkflowQueries(IDbContextFactory<FactoryDbContext> dbFactor
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         return await db.Runs.AsNoTracking()
+            .Include(r => r.Project)
             .Include(r => r.Steps.OrderBy(s => s.Sequence))
             .FirstOrDefaultAsync(r => r.Id == runId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Item ids with a run that is not finished, so the backlog panel can show them as busy.</summary>
-    public async Task<IReadOnlyDictionary<string, Guid>> GetActiveRunsByItemAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyDictionary<string, Guid>> GetActiveRunsByItemAsync(CancellationToken cancellationToken = default) =>
+        GetActiveRunsByItemAsync(null, cancellationToken);
+
+    /// <summary>Same, for the items of one project (null: runs without a project).</summary>
+    public async Task<IReadOnlyDictionary<string, Guid>> GetActiveRunsByItemAsync(Guid? projectId, CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var active = await db.Runs.AsNoTracking()
-            .Where(r => r.Stage != WorkflowStage.Completed && r.Stage != WorkflowStage.Failed)
+            .Where(r => r.ProjectId == projectId && r.Stage != WorkflowStage.Completed && r.Stage != WorkflowStage.Failed)
             .Select(r => new { r.ItemId, r.Id })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         return active.GroupBy(a => a.ItemId, StringComparer.OrdinalIgnoreCase)

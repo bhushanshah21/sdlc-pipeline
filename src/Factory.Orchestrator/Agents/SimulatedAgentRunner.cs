@@ -59,7 +59,7 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
     private async Task<QaReportArtifact> WriteQaAuditAsync(AgentInvocation invocation, CancellationToken ct)
     {
         var relative = FactoryPaths.QaAuditRelativeDirectory(invocation.ReviewCycle, invocation.Attempt);
-        var absolute = paths.QaAuditDirectory(invocation.RunId, invocation.ReviewCycle, invocation.Attempt);
+        var absolute = (invocation.Paths ?? paths).QaAuditDirectory(invocation.RunId, invocation.ReviewCycle, invocation.Attempt);
         var shots = new List<DeviceScreenshot>();
         foreach (var route in Routes)
         {
@@ -107,7 +107,7 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
     /// <summary>What the real curator agent does, without an LLM: distil the run folder's artifacts with <see cref="CuratedMemoryBuilder"/>.</summary>
     private async Task<CuratedMemoryRecord> CurateAsync(AgentInvocation invocation, CancellationToken ct)
     {
-        var dir = paths.RunDirectory(invocation.RunId);
+        var dir = (invocation.Paths ?? paths).RunDirectory(invocation.RunId);
         var outcome = SimulatedCuratorPrompt.Outcome(invocation.Prompt);
         return CuratedMemoryBuilder.Build(
             invocation.RunId,

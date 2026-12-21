@@ -10,7 +10,7 @@ using Microsoft.Extensions.Options;
 namespace Factory.Orchestrator.Agents;
 
 /// <summary>
-/// Runs <c>claude -p --agent &lt;name&gt; --output-format json --json-schema &lt;schema&gt;</c> inside workspace/ (the schema is
+/// Runs <c>claude -p --agent &lt;name&gt; --output-format json --json-schema &lt;schema&gt;</c> in the project repository (the schema is
 /// the CLI copy from <see cref="ClaudeCliSchema"/>),
 /// sends the prompt on stdin, validates the returned artifact against the JSON Schema and records
 /// duration and token metrics. When the output breaks the schema, the agent is re-prompted with the
@@ -44,20 +44,22 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
     public async Task<AgentRunResult> RunAsync(AgentInvocation invocation, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(invocation);
+        var paths = invocation.Paths ?? _paths;
 
-        var agentFile = Path.Combine(_paths.AgentsDirectory, invocation.AgentName + ".md");
+        var agentFile = Path.Combine(paths.AgentsDirectory, invocation.AgentName + ".md");
         if (!File.Exists(agentFile))
         {
             return new AgentRunResult
             {
                 Succeeded = false,
                 FailureKind = AgentFailureKind.AgentNotDefined,
-                Error = $"Agent '{invocation.AgentName}' is not defined. Add {_paths.Relative(agentFile)} " +
+                Error = $"Agent '{invocation.AgentName}' is not defined. Add {paths.Relative(agentFile)} " +
+                        (paths.IsProjectRepository ? "(install or upgrade the factory files on the project's page) " : "") +
                         "and resume the run from this stage.",
             };
         }
 
-        Directory.CreateDirectory(_paths.WorkspaceDirectory);
+        Directory.CreateDirectory(paths.WorkspaceDirectory);
         string schemaText;
         try
         {
@@ -71,7 +73,7 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
                 TimeSpan.Zero, AgentUsage.None, 0, null, null);
         }
 
-        var arguments = BuildArguments(invocation.AgentName, schemaText, _paths, _options);
+        var arguments = BuildArguments(invocation.AgentName, schemaText, paths, _options);
         var maxAttempts = 1 + Math.Max(0, _options.SchemaRetryCount);
 
         var total = Stopwatch.StartNew();
@@ -86,7 +88,7 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
             var spec = new ProcessSpec(
                 _options.ExecutablePath,
                 arguments,
-                _paths.WorkspaceDirectory,
+                paths.WorkspaceDirectory,
                 prompt,
                 TimeSpan.FromSeconds(Math.Max(1, TimeoutFor(invocation.AgentName))));
 
@@ -182,9 +184,20 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
             "--agent", agentName,
             "--output-format", "json",
             "--json-schema", schemaText,
-            // The agents run in workspace/ but must read backlog/, .sdlc/ and .claude/ at the repo root.
-            "--add-dir", paths.RepositoryRoot,
         };
+
+        if (!paths.IsProjectRepository)
+        {
+            // Legacy layout: the agents run in workspace/ but must read backlog/, .sdlc/ and .claude/ at the repo root.
+            args.Add("--add-dir");
+            args.Add(paths.RepositoryRoot);
+        }
+        else if (string.Equals(agentName, AgentCatalog.Qa, StringComparison.Ordinal))
+        {
+            // A project runs from its own root (it loads its own CLAUDE.md and agents); only QA needs the factory's audit tool.
+            args.Add("--add-dir");
+            args.Add(Path.GetDirectoryName(paths.AuditToolScript)!);
+        }
 
         if (!string.IsNullOrWhiteSpace(options.Model))
         {

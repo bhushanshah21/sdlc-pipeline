@@ -12,7 +12,11 @@ public sealed record AgentInvocation(
     ArtifactKind OutputKind,
     string Prompt,
     int Attempt = 1,
-    int ReviewCycle = 0);
+    int ReviewCycle = 0)
+{
+    /// <summary>The repository the agent works in (a registered project). Null uses the runner's default (factory root).</summary>
+    public Configuration.FactoryPaths? Paths { get; init; }
+}
 
 public sealed record AgentUsage(long InputTokens, long OutputTokens, long CacheReadTokens, long CacheCreationTokens, decimal? CostUsd)
 {

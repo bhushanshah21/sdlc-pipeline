@@ -15,6 +15,11 @@ public interface IMemoryRecall
     /// turned off. Never throws for an unreachable store or embedder: the context then says memoryAvailable=false.
     /// </summary>
     Task<MemoryContextArtifact?> RecallAsync(Guid runId, string itemId, MemoryRecallStage stage, string queryText, CancellationToken cancellationToken);
+
+    /// <summary>Recall limited to <paramref name="scope"/>: the run's project, plus shared lessons when it allows them.</summary>
+    Task<MemoryContextArtifact?> RecallAsync(Guid runId, string itemId, MemoryRecallStage stage, string queryText, MemoryScope scope,
+        CancellationToken cancellationToken) =>
+        RecallAsync(runId, itemId, stage, queryText, cancellationToken);
 }
 
 public sealed partial class MemoryRecallService : IMemoryRecall
@@ -36,9 +41,14 @@ public sealed partial class MemoryRecallService : IMemoryRecall
         _logger = logger ?? NullLogger<MemoryRecallService>.Instance;
     }
 
-    public async Task<MemoryContextArtifact?> RecallAsync(Guid runId, string itemId, MemoryRecallStage stage, string queryText,
+    public Task<MemoryContextArtifact?> RecallAsync(Guid runId, string itemId, MemoryRecallStage stage, string queryText,
+        CancellationToken cancellationToken) =>
+        RecallAsync(runId, itemId, stage, queryText, MemoryScope.Unscoped, cancellationToken);
+
+    public async Task<MemoryContextArtifact?> RecallAsync(Guid runId, string itemId, MemoryRecallStage stage, string queryText, MemoryScope scope,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(scope);
         if (!_options.Enabled)
         {
             return null;
@@ -64,10 +74,13 @@ public sealed partial class MemoryRecallService : IMemoryRecall
 
             // Ask for a few extra in case the current run (re-indexed after a rejection) comes back.
             // Runs are matched on what was asked (the request vector), so the same ticket twice scores near 1.0.
-            var runHits = await _store.SearchAsync(MemoryCollection.CompletedRuns, MemoryVectors.Request, vector, _options.RecallTopRuns + 2, cancellationToken)
-                .ConfigureAwait(false);
-            var lessonHits = await _store.SearchAsync(MemoryCollection.LessonsLearned, MemoryVectors.Content, vector, _options.RecallTopLessons + 2, cancellationToken)
-                .ConfigureAwait(false);
+            // Completed runs never cross projects; lessons do when they are general (shared categories) and the project allows it.
+            var runFilter = ForRuns(scope);
+            var lessonFilter = ForLessons(scope, _options);
+            var runHits = await _store.SearchAsync(MemoryCollection.CompletedRuns, MemoryVectors.Request, vector, _options.RecallTopRuns + 2, runFilter,
+                cancellationToken).ConfigureAwait(false);
+            var lessonHits = await _store.SearchAsync(MemoryCollection.LessonsLearned, MemoryVectors.Content, vector, _options.RecallTopLessons + 2,
+                lessonFilter, cancellationToken).ConfigureAwait(false);
 
             var runs = MemoryPayload.Read<CompletedRunMemory>(runHits)
                 .Where(r => !string.Equals(r.Memory.RunId, self, StringComparison.OrdinalIgnoreCase) && r.Score >= _options.MinRelevanceScore)
@@ -99,6 +112,13 @@ public sealed partial class MemoryRecallService : IMemoryRecall
             return context with { Notes = $"Memory recall skipped: {ex.Message}" };
         }
     }
+
+    internal static MemoryFilter? ForRuns(MemoryScope scope) => scope.ProjectKey is null ? null : new MemoryFilter(scope.ProjectKey);
+
+    internal static MemoryFilter? ForLessons(MemoryScope scope, MemoryOptions options) =>
+        scope.ProjectKey is null
+            ? null
+            : new MemoryFilter(scope.ProjectKey, scope.IncludeSharedLessons ? options.SharedLessonCategories : null);
 
     /// <remarks>The duplicate flag uses the same rounded score that is shown, so 0.85 on screen is never flagged.</remarks>
     internal static RecalledRun ToRecalled(ScoredMemory<CompletedRunMemory> hit, double threshold) => new()
