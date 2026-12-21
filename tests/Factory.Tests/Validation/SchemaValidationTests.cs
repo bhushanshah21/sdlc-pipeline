@@ -16,7 +16,7 @@ public sealed class SchemaValidationTests
 
     public static TheoryData<ArtifactKind> Kinds => new(Enum.GetValues<ArtifactKind>());
 
-    private static string Sample(ArtifactKind kind) => kind switch
+    internal static string Sample(ArtifactKind kind) => kind switch
     {
         ArtifactKind.Intake => FactoryJson.Serialize(SampleArtifacts.Intake(RunId, "FEAT-001")),
         ArtifactKind.Plan => FactoryJson.Serialize(SampleArtifacts.Plan(RunId, "FEAT-001")),

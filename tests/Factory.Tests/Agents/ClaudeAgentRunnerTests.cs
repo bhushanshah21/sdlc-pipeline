@@ -107,7 +107,36 @@ public sealed class ClaudeAgentRunnerTests : IDisposable
         Assert.Equal("claude", spec.FileName);
         Assert.Equal(_paths.WorkspaceDirectory, spec.WorkingDirectory);
         Assert.Equal("Classify FEAT-001", spec.StandardInput);
-        Assert.Equal(SchemaCatalog.GetSchemaText(ArtifactKind.Intake), spec.Arguments[spec.Arguments.ToList().IndexOf("--json-schema") + 1]);
+        Assert.Equal(ClaudeCliSchema.ToCliSchema(SchemaCatalog.GetSchemaText(ArtifactKind.Intake)), spec.Arguments[spec.Arguments.ToList().IndexOf("--json-schema") + 1]);
+    }
+
+    [Fact]
+    public async Task RunAsync_PassesTheSchemaWithoutTheDraft202012Declaration()
+    {
+        // The Claude CLI rejects "$schema": ".../draft/2020-12/schema" with
+        // "no schema with key or ref", so the runner must never pass it on.
+        _process.Responses.Enqueue(new ProcessResult(0, Envelope(structured: IntakeJson()), "", TimeSpan.FromSeconds(1), false));
+
+        await Runner().RunAsync(Invocation(), CancellationToken.None);
+
+        var spec = Assert.Single(_process.Calls);
+        var schemaArg = spec.Arguments[spec.Arguments.ToList().IndexOf("--json-schema") + 1];
+        Assert.DoesNotContain("$schema", schemaArg, StringComparison.Ordinal);
+        Assert.Equal("object", (string?)JsonNode.Parse(schemaArg)!["type"]);
+    }
+
+    [Fact]
+    public async Task RunAsync_FailsWithoutStartingTheCli_WhenTheSchemaUsesAKeywordTheCliCannotApply()
+    {
+        var validator = new JsonSchemaArtifactValidator(_ => """{ "type": "array", "prefixItems": [ { "type": "string" } ] }""");
+        var runner = new ClaudeAgentRunner(_process, validator, _paths, Options.Create(_options));
+
+        var result = await runner.RunAsync(Invocation(), CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(AgentFailureKind.ProcessFailed, result.FailureKind);
+        Assert.Contains("prefixItems", result.Error, StringComparison.Ordinal);
+        Assert.Empty(_process.Calls);
     }
 
     [Fact]
