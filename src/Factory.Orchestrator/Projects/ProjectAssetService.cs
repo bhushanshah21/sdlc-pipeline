@@ -266,6 +266,7 @@ public sealed class ProjectAssetService(FactoryAssetCatalog catalog, TimeProvide
         }
 
         await EnsureProjectScaffoldAsync(root, changes, cancellationToken).ConfigureAwait(false);
+        changes.AddRange(await Design.DesignTokenStore.SeedAsync(root, catalog.DesignTokensTemplate, cancellationToken).ConfigureAwait(false));
         var manifest = new ProjectManifest
         {
             FactoryVersion = Projects.FactoryVersion.Current,

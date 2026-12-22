@@ -53,7 +53,7 @@ public sealed class AssetFileTests
         var agents = Directory.GetFiles(Path.Combine(templates, ".claude", "agents"), "*.md");
         var rules = Directory.GetFiles(Path.Combine(templates, ".claude", "rules"), "*.md");
 
-        Assert.Equal(8, agents.Length);
+        Assert.Equal(9, agents.Length);
         foreach (var file in agents.Concat(rules).Append(Path.Combine(templates, "CLAUDE.md")))
         {
             var text = File.ReadAllText(file);

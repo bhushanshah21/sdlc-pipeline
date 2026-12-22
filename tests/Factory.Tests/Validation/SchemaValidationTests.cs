@@ -26,6 +26,10 @@ public sealed class SchemaValidationTests
         ArtifactKind.ReworkInstructions => FactoryJson.Serialize(SampleRework()),
         ArtifactKind.MemoryContext => FactoryJson.Serialize(SampleMemoryContext()),
         ArtifactKind.CuratedMemory => FactoryJson.Serialize(SampleArtifacts.CuratedMemory(RunId, "FEAT-001")),
+        ArtifactKind.Design => FactoryJson.Serialize(Orchestrator.Design.SampleMockup.Design(RunId, "FEAT-002", 1, new string('a', 64)) with
+        {
+            TokenRequests = [new DesignTokenRequest { Name = "color.brand.tertiary", Value = "#00666b", Reason = "A third accent for charts." }],
+        }),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 

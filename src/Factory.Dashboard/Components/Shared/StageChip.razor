@@ -9,7 +9,7 @@
     {
         WorkflowStage.Completed => Color.Success,
         WorkflowStage.Failed => Color.Error,
-        WorkflowStage.AwaitingPlanApproval or WorkflowStage.AwaitingPrApproval => Color.Warning,
+        WorkflowStage.AwaitingPlanApproval or WorkflowStage.AwaitingDesignApproval or WorkflowStage.AwaitingPrApproval => Color.Warning,
         _ => Color.Primary,
     };
 }

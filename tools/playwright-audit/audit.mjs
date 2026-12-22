@@ -10,10 +10,13 @@
 //
 // Usage:
 //   node audit.mjs --url http://127.0.0.1:5243 --routes /,/sales --output-dir ../../.sdlc/runs/<runId>/qa/cycle-1-attempt-1
+//   node audit.mjs --serve <folder> --routes /screens/orders.html --devices Desktop,Mobile --output-dir <folder>/audit
+//     (Design stage: serves static HTML mockups from <folder> on a random loopback port, then audits them)
 //
 // Exit codes: 0 = audit ran (findings are in the report), 1 = --fail-on threshold reached, 2 = audit could not run.
 
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -33,7 +36,7 @@ const MIN_TOUCH_TARGET = 44;
 
 function usage() {
   return [
-    'Usage: node audit.mjs --url <base url> [--routes /,/sales] [--output-dir ./ui-audit]',
+    'Usage: node audit.mjs (--url <base url> | --serve <folder>) [--routes /,/sales] [--output-dir ./ui-audit]',
     '                      [--timeout 30000] [--wait-until networkidle] [--fail-on serious] [--devices Desktop,Tablet,Mobile]',
   ].join('\n');
 }
@@ -43,6 +46,7 @@ export function parseCli(argv) {
     args: argv,
     options: {
       url: { type: 'string' },
+      serve: { type: 'string' },
       routes: { type: 'string', default: '/' },
       'output-dir': { type: 'string', default: './ui-audit' },
       timeout: { type: 'string', default: '30000' },
@@ -56,10 +60,13 @@ export function parseCli(argv) {
   if (values.help) {
     return { help: true };
   }
-  if (!values.url) {
-    throw new Error('--url is required.');
+  if (values.url && values.serve) {
+    throw new Error('Use --url or --serve, not both.');
   }
-  const base = new URL(values.url);
+  if (!values.url && !values.serve) {
+    throw new Error('--url is required (or --serve <folder> for static mockups).');
+  }
+  const base = values.url ? new URL(values.url) : new URL('http://127.0.0.1/');
   if (!['http:', 'https:'].includes(base.protocol)) {
     throw new Error('--url must be an http(s) URL.');
   }
@@ -79,6 +86,7 @@ export function parseCli(argv) {
   return {
     help: false,
     baseUrl: base.toString(),
+    serveDir: values.serve ? path.resolve(values.serve) : undefined,
     routes,
     outputDir: path.resolve(values['output-dir']),
     timeout: Number.parseInt(values.timeout, 10) || 30000,
@@ -251,7 +259,81 @@ async function auditOne(browser, options, route, device) {
   return result;
 }
 
+const CONTENT_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json',
+};
+
+/**
+ * Maps a request path to a file inside root, or null: no "..", no hidden segments, only the file types above.
+ * Pure, so it is unit-tested without a server.
+ */
+export function resolveStatic(root, urlPath) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(urlPath.replace(/[?#].*$/, ''));
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) {
+    return null;
+  }
+  const segments = decoded.split('/').filter(Boolean);
+  if (segments.some((s) => s === '..' || s === '.' || s.startsWith('.'))) {
+    return null;
+  }
+  if (segments.length === 0) {
+    segments.push('index.html');
+  }
+  const full = path.resolve(root, ...segments);
+  const base = path.resolve(root);
+  if (full !== base && !full.startsWith(base + path.sep)) {
+    return null;
+  }
+  return CONTENT_TYPES[path.extname(full).toLowerCase()] ? full : null;
+}
+
+/** Serves the mockup folder on 127.0.0.1 with a random port. Resolves to { server, baseUrl }. */
+export async function startStaticServer(root) {
+  const realRoot = await realpath(root);
+  const server = createServer(async (req, res) => {
+    const file = resolveStatic(realRoot, req.url ?? '/');
+    if (!file || req.method !== 'GET') {
+      res.writeHead(404).end();
+      return;
+    }
+    try {
+      const real = await realpath(file);
+      if (!real.startsWith(realRoot + path.sep)) {
+        res.writeHead(404).end();
+        return;
+      }
+      const body = await readFile(real);
+      res.writeHead(200, { 'Content-Type': CONTENT_TYPES[path.extname(real).toLowerCase()], 'Cache-Control': 'no-store' }).end(body);
+    } catch {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = server.address();
+  return { server, baseUrl: `http://127.0.0.1:${port}/` };
+}
+
 export async function runAudit(options) {
+  if (options.serveDir) {
+    const { server, baseUrl } = await startStaticServer(options.serveDir);
+    try {
+      return await runAudit({ ...options, serveDir: undefined, baseUrl });
+    } finally {
+      server.close();
+    }
+  }
   await mkdir(options.outputDir, { recursive: true });
   const browser = await chromium.launch();
   const results = [];

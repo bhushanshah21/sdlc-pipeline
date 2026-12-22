@@ -6,6 +6,7 @@ using Factory.Contracts.Validation;
 using Factory.Contracts.Workflow;
 using Factory.Orchestrator.Agents;
 using Factory.Orchestrator.Configuration;
+using Factory.Orchestrator.Design;
 using Factory.Orchestrator.Memory;
 using Factory.Orchestrator.Persistence;
 using Factory.Orchestrator.Projects;
@@ -59,6 +60,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
     private readonly IMemoryCurationQueue? _curations;
     private readonly IProjectContextProvider _projects;
     private readonly IPullRequestPublisher? _pullRequests;
+    private readonly IMockupCapture _mockups;
     private readonly ConcurrentDictionary<Guid, byte> _executing = new();
 
     public WorkflowEngine(
@@ -77,7 +79,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         IMemoryRecall? memoryRecall = null,
         IMemoryCurationQueue? curationQueue = null,
         IProjectContextProvider? projects = null,
-        IPullRequestPublisher? pullRequests = null)
+        IPullRequestPublisher? pullRequests = null,
+        IMockupCapture? mockupCapture = null)
     {
         _dbFactory = dbFactory;
         _agents = agents;
@@ -93,6 +96,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         _curations = curationQueue;
         _projects = projects ?? new FixedProjectContextProvider(paths, intake);
         _pullRequests = pullRequests;
+        _mockups = mockupCapture ?? new NoopMockupCapture("Screenshots are not configured.");
     }
 
     private DateTime UtcNow => _time.GetUtcNow().UtcDateTime;
@@ -238,21 +242,34 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var run = await LoadAsync(db, runId, cancellationToken).ConfigureAwait(false);
         var gate = run.Stage;
+        var design = gate == WorkflowStage.AwaitingPlanApproval ? await DecideDesignAsync(run, cancellationToken).ConfigureAwait(false) : null;
         var next = gate switch
         {
-            WorkflowStage.AwaitingPlanApproval => WorkflowStateMachine.OnPlanDecision(approved: true),
+            WorkflowStage.AwaitingPlanApproval => WorkflowStateMachine.OnPlanDecision(approved: true, design!.Required),
+            WorkflowStage.AwaitingDesignApproval => WorkflowStateMachine.OnDesignDecision(approved: true),
             WorkflowStage.AwaitingPrApproval => WorkflowStateMachine.OnPrDecision(approved: true, run.ReviewCycles),
             _ => throw new InvalidWorkflowTransitionException($"Run is at {gate}; only runs awaiting approval can be approved."),
         };
 
         await AddLogAsync(db, run, StepOutcome.Approved, actor,
-            string.IsNullOrWhiteSpace(comment) ? $"{gate.ToDisplayName()} approved." : $"{gate.ToDisplayName()} approved: {comment}",
+            Clip(string.IsNullOrWhiteSpace(comment) ? $"{gate.ToDisplayName()} approved." : $"{gate.ToDisplayName()} approved: {comment}", 2000),
             cancellationToken).ConfigureAwait(false);
+        if (design is not null)
+        {
+            await AddLogAsync(db, run, StepOutcome.Succeeded, "system",
+                Clip(design.Required ? $"Design first: {design.Reason}" : $"No design stage: {design.Reason}", 2000), cancellationToken).ConfigureAwait(false);
+        }
+
         Transition(run, next);
         run.PendingFeedback = null;
         if (next == WorkflowStage.Developing)
         {
             run.DevAttempts = 0;
+        }
+
+        if (next == WorkflowStage.Designing)
+        {
+            run.DesignAttempts = 0;
         }
 
         var curationId = default(Guid?);
@@ -302,6 +319,13 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             case WorkflowStage.AwaitingPlanApproval:
                 Transition(run, WorkflowStateMachine.OnPlanDecision(approved: false));
                 run.PlanRevisions++;
+                run.PendingFeedback = feedback;
+                break;
+
+            case WorkflowStage.AwaitingDesignApproval:
+                Transition(run, WorkflowStateMachine.OnDesignDecision(approved: false));
+                run.DesignRevisions++;
+                run.DesignAttempts = 0;
                 run.PendingFeedback = feedback;
                 break;
 
@@ -371,6 +395,11 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             run.DevAttempts = 0; // A human override grants a fresh set of attempts.
         }
 
+        if (stage == WorkflowStage.Designing)
+        {
+            run.DesignAttempts = 0;
+        }
+
         await AddLogAsync(db, run, StepOutcome.Resumed, actor, $"Resumed at {stage.ToDisplayName()} (was {previous.ToDisplayName()}).", cancellationToken)
             .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -385,6 +414,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
             .Where(r => r.IsExecuting
                 || r.Stage == WorkflowStage.Intake
                 || r.Stage == WorkflowStage.Planning
+                || r.Stage == WorkflowStage.Designing
                 || r.Stage == WorkflowStage.Developing
                 || r.Stage == WorkflowStage.QaTesting
                 || r.Stage == WorkflowStage.ParallelReview)
@@ -418,6 +448,9 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
                 break;
             case WorkflowStage.Planning:
                 await RunPlanningAsync(db, run, ctx, ct).ConfigureAwait(false);
+                break;
+            case WorkflowStage.Designing:
+                await RunDesignAsync(db, run, ctx, ct).ConfigureAwait(false);
                 break;
             case WorkflowStage.Developing:
                 await RunDevelopmentAsync(db, run, ctx, ct).ConfigureAwait(false);
@@ -478,6 +511,152 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         run.PlanJson = FactoryJson.Serialize(plan);
         run.PendingFeedback = null;
         await CompleteStageAsync(db, run, ArtifactKind.Plan, run.PlanJson, WorkflowStateMachine.AfterPlanning(), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Is this item UI work? Reads the backlog item's frontmatter (ui: true) and the approved plan.</summary>
+    private async Task<DesignDecision> DecideDesignAsync(WorkflowRun run, CancellationToken ct)
+    {
+        Contracts.Intake.BacklogItem? item = null;
+        try
+        {
+            var ctx = await _projects.ForProjectAsync(run.ProjectId, ct).ConfigureAwait(false);
+            item = await ctx.Intake.GetItemAsync(run.ItemId, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KeyNotFoundException or FormatException or DirectoryNotFoundException)
+        {
+            LogIntakeUpdateFailed(_logger, run.ItemId, ex);
+        }
+
+        PlanArtifact? plan = null;
+        if (run.PlanJson is not null)
+        {
+            try
+            {
+                plan = FactoryJson.Deserialize<PlanArtifact>(run.PlanJson);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // An older plan shape: decide from the backlog item alone.
+            }
+        }
+
+        return DesignDecision.For(item, plan, _options.Design);
+    }
+
+    /// <summary>
+    /// Designing: writes tokens.css and the color and style sheet into design/rev-&lt;n&gt;/, runs the Designer Agent,
+    /// checks its mockups use only tokens (one retry with the violations), writes index.html, captures Desktop and
+    /// Mobile screenshots, and stops at Awaiting Design Approval.
+    /// </summary>
+    private async Task RunDesignAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, CancellationToken ct)
+    {
+        if (run.DesignAttempts >= WorkflowLimits.MaxDesignAttempts)
+        {
+            await FailAsync(db, run, WorkflowStage.Designing, $"Maximum of {WorkflowLimits.MaxDesignAttempts} design attempts reached.", null, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var source = await DesignTokenStore.LoadAsync(ctx.Paths.RepositoryRoot, ctx.Paths.FactoryRoot, ct).ConfigureAwait(false);
+        if (source.Tokens is not { } tokens)
+        {
+            await FailAsync(db, run, WorkflowStage.Designing,
+                Clip($"The design tokens in {source.Label} cannot be used: {string.Join(" ", source.Result.Errors.Take(5))} Fix the file and resume at Designing.", 2000),
+                null, ct).ConfigureAwait(false);
+            return;
+        }
+
+        run.DesignAttempts++;
+        var revision = run.DesignRevisions + 1;
+        var relative = DesignWorkspace.RevisionRelative(revision);
+        var directory = Path.Combine(ctx.Paths.RunDirectory(run.Id), "design", $"rev-{revision}");
+        await DesignWorkspace.PrepareAsync(directory, tokens, run.ItemTitle, fresh: run.DesignAttempts == 1, ct).ConfigureAwait(false);
+        var contrast = tokens.CheckContrast();
+
+        var prompt = PromptBuilder.Design(run, ctx.Paths, new DesignPromptContext(revision, relative, directory, source.Label, tokens, contrast));
+        var json = await RunAgentAsync(db, run, ctx, AgentCatalog.Designer, ArtifactKind.Design, prompt, run.DesignAttempts, ct).ConfigureAwait(false);
+        if (json is null)
+        {
+            return;
+        }
+
+        var design = FactoryJson.Deserialize<DesignArtifact>(json) with
+        {
+            RunId = run.Id.ToString("D"),
+            ItemId = run.ItemId,
+            Revision = revision,
+            Directory = relative,
+            TokensSha256 = tokens.Sha256,
+        };
+        run.DesignJson = FactoryJson.Serialize(design);
+
+        var violations = MockupLinter.Lint(directory, tokens, design.Screens.Select(s => s.File)).Select(v => v.ToString()).ToList();
+        violations.AddRange(design.Screens.GroupBy(s => s.Id, StringComparer.Ordinal).Where(g => g.Count() > 1)
+            .Select(g => $"02_design.json: screen id '{g.Key}' is used {g.Count()} times."));
+        var check = new DesignCheck
+        {
+            Revision = revision,
+            Attempt = run.DesignAttempts,
+            Directory = relative,
+            TokensSource = source.Label,
+            TokensSha256 = tokens.Sha256,
+            Contrast = contrast.Select(DesignContrastRecord.From).ToList(),
+            TokenWarnings = source.Result.Warnings,
+            Violations = violations,
+        };
+
+        if (violations.Count > 0)
+        {
+            run.DesignCheckJson = FactoryJson.Serialize(check);
+            await _artifacts.WriteFileAsync(run.Id, DesignCheck.FileName, run.DesignCheckJson, ct).ConfigureAwait(false);
+            var next = WorkflowStateMachine.AfterDesign(mockupsFollowTheRules: false, run.DesignAttempts);
+            if (next == WorkflowStage.Failed)
+            {
+                await _artifacts.WriteAsync(run.Id, ArtifactKind.Design, run.DesignJson, ct).ConfigureAwait(false);
+                await FailAsync(db, run, WorkflowStage.Designing,
+                    Clip($"The mockups still break the design rules after {WorkflowLimits.MaxDesignAttempts} attempts ({violations.Count} problem(s)): " +
+                         string.Join("; ", violations.Take(5)), 2000), null, ct).ConfigureAwait(false);
+                return;
+            }
+
+            run.PendingFeedback = DesignWorkspace.DescribeViolations(violations);
+            await AddLogAsync(db, run, StepOutcome.Failed, "system",
+                Clip($"Design attempt {run.DesignAttempts} of {WorkflowLimits.MaxDesignAttempts}: {violations.Count} mockup problem(s), e.g. {violations[0]}. Sending them back to the designer.", 2000),
+                ct).ConfigureAwait(false);
+            Transition(run, next);
+            run.IsExecuting = false;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        await File.WriteAllTextAsync(Path.Combine(directory, DesignIndexPage.FileName), DesignIndexPage.Build(design, $"{run.ItemId}: {run.ItemTitle}"), ct)
+            .ConfigureAwait(false);
+        MockupCaptureResult capture;
+        try
+        {
+            capture = await _mockups.CaptureAsync(new MockupCaptureRequest(run.Id, directory, relative,
+                design.Screens.Select(s => new MockupScreen(s.Id, s.File)).ToList(), ctx.Paths.AuditToolScript), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            capture = MockupCaptureResult.Failed(ex.Message);
+        }
+
+        check = check with
+        {
+            Capture = capture.Status,
+            CaptureMessage = capture.Message,
+            Screenshots = capture.Screenshots,
+            Accessibility = capture.Accessibility,
+        };
+        run.DesignCheckJson = FactoryJson.Serialize(check);
+        await _artifacts.WriteFileAsync(run.Id, DesignCheck.FileName, run.DesignCheckJson, ct).ConfigureAwait(false);
+        await AddLogAsync(db, run, capture.Status == MockupCaptureStatus.Failed ? StepOutcome.Failed : StepOutcome.Succeeded, "system",
+            Clip($"Design revision {revision}: {design.Screens.Count} screen(s) built from {source.Label}; " +
+                 $"{check.Contrast.Count - check.ContrastFailures} of {check.Contrast.Count} contrast pairs meet WCAG AA. " +
+                 $"Screenshots: {capture.Status}{(capture.Message is null ? "" : $" ({capture.Message})")}", 2000), ct).ConfigureAwait(false);
+        run.PendingFeedback = null;
+        await CompleteStageAsync(db, run, ArtifactKind.Design, run.DesignJson, WorkflowStateMachine.AfterDesign(mockupsFollowTheRules: true, run.DesignAttempts), ct)
+            .ConfigureAwait(false);
     }
 
     private async Task RunDevelopmentAsync(FactoryDbContext db, WorkflowRun run, ProjectContext ctx, CancellationToken ct)
@@ -1095,6 +1274,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
     {
         ArtifactKind.Intake => run.IntakeJson,
         ArtifactKind.Plan => run.PlanJson,
+        ArtifactKind.Design => run.DesignJson,
         ArtifactKind.DevResult => run.DevResultJson,
         ArtifactKind.QaReport => run.QaReportJson,
         ArtifactKind.Review => run.ReviewJson,

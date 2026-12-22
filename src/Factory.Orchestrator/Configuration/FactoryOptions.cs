@@ -48,6 +48,29 @@ public sealed class FactoryOptions
 
     /// <summary>Pushing feature branches and opening pull requests in project repositories.</summary>
     public Projects.PullRequestOptions PullRequests { get; set; } = new();
+
+    /// <summary>The Design stage: HTML mockups for UI work, built from each project's design tokens, approved before development.</summary>
+    public DesignOptions Design { get; set; } = new();
+}
+
+public sealed class DesignOptions
+{
+    /// <summary>Run the Design stage for UI items. False skips it for every project.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// Also design items that are not marked <c>ui: true</c> when their approved plan changes the Blazor layer.
+    /// Off by default: only items marked as UI work are designed.
+    /// </summary>
+    public bool AutoDetectUiWork { get; set; }
+
+    /// <summary>Take Desktop and Mobile screenshots of the mockups with tools/playwright-audit (ignored in Simulated mode).</summary>
+    public bool CaptureScreenshots { get; set; } = true;
+
+    /// <summary>Node.js executable that runs the audit tool.</summary>
+    public string NodeExecutable { get; set; } = "node";
+
+    public int CaptureTimeoutSeconds { get; set; } = 300;
 }
 
 public sealed class VerificationOptions

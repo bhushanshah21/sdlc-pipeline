@@ -51,7 +51,7 @@ else
             <MudProgressLinear Value="@(100.0 * _run.ReviewCycles / WorkflowLimits.MaxReviewCycles)" Class="mt-1" aria-hidden="true"
                                Color="@(_run.ReviewCycles >= WorkflowLimits.MaxReviewCycles ? Color.Error : Color.Primary)" />
         </MudItem>
-        <MudItem xs="6" sm="4" md="2"><Metric Label="Plan revisions" Value="@_run.PlanRevisions.ToString()" /></MudItem>
+        <MudItem xs="6" sm="4" md="2"><Metric Label="Plan / design revisions" Value="@($"{_run.PlanRevisions} / {_run.DesignRevisions}")" /></MudItem>
         <MudItem xs="6" sm="4" md="2"><Metric Label="Tokens in / out" Value="@($"{_run.TotalInputTokens:N0} / {_run.TotalOutputTokens:N0}")" /></MudItem>
         <MudItem xs="6" sm="4" md="2"><Metric Label="Cost (USD)" Value="@_run.TotalCostUsd.ToString("0.0000")" /></MudItem>
         <MudItem xs="6" sm="4" md="2"><Metric Label="Source" Value="@($"{_run.Source}: {_run.SourceReference}")" /></MudItem>
@@ -112,6 +112,26 @@ else
                     <MudText Typo="Typo.caption" HtmlTag="div" Class="mt-1">Marks @_run.ItemId as Completed in backlog/ and sends the run to the Memory Curator.</MudText>
                 </MudItem>
             }
+            else if (_run.Stage == WorkflowStage.AwaitingDesignApproval)
+            {
+                <MudItem xs="12" md="6">
+                    <MudText Typo="Typo.subtitle1" Class="mb-1">Review the mockups before any code is written</MudText>
+                    <MudText Typo="Typo.body2" Class="mb-2">
+                        @(_design?.Screens.Count ?? 0) screen(s) in design revision @(_design?.Revision ?? 1). Open the Design tab to click through every state,
+                        the Desktop and Mobile screenshots and the color and style sheet.
+                    </MudText>
+                    @if (_designCheck is { ContrastFailures: > 0 })
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" role="alert">
+                            @_designCheck.ContrastFailures token pair(s) fail WCAG 2.1 AA contrast. Fix the colors in design/tokens.json and reject to redesign.
+                        </MudAlert>
+                    }
+                    <MudTextField T="string" @bind-Value="_comment" Label="Approval comment (optional)" Variant="Variant.Outlined" Class="mb-2" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.Check"
+                               Disabled="_busy" OnClick="ApproveAsync">Approve design</MudButton>
+                    <MudText Typo="Typo.caption" HtmlTag="div" Class="mt-1">The developer builds against these mockups; QA and the UI/UX reviewer compare with them.</MudText>
+                </MudItem>
+            }
             else if (_run.Stage == WorkflowStage.AwaitingPlanApproval)
             {
                 <MudItem xs="12" md="6">
@@ -131,7 +151,7 @@ else
             {
                 <MudItem xs="12" md="6">
                     <MudTextField T="string" @bind-Value="_feedback" Label="Rejection feedback for the agent" Lines="3"
-                                  Variant="Variant.Outlined" Class="mb-2" HelperText="Required. Sent to the planner or developer." />
+                                  Variant="Variant.Outlined" Class="mb-2" HelperText="Required. Sent to the planner, designer or developer." />
                     <MudButton Variant="Variant.Filled" Color="Color.Error" StartIcon="@Icons.Material.Filled.Close"
                                Disabled="@(_busy || string.IsNullOrWhiteSpace(_feedback))" OnClick="RejectAsync">Reject with feedback</MudButton>
                 </MudItem>
@@ -170,6 +190,9 @@ else
     </MudPaper>
 
     <MudTabs Elevation="1" Rounded="true" TabPanelsClass="pa-4" ApplyEffectsToContainer="true" @bind-ActivePanelIndex="_tab">
+        <MudTabPanel Text="@($"Design{(_design is null ? "" : $" ({_design.Screens.Count})")}")">
+            <DesignReview RunId="RunId" Design="_design" Check="_designCheck" ProjectId="_run.ProjectId" />
+        </MudTabPanel>
         <MudTabPanel Text="@($"Review findings{(_review is null ? "" : $" ({ReviewAggregator.Tally(_review).Total})")}")">
             <ReviewFindings Review="_review" />
         </MudTabPanel>
@@ -222,6 +245,12 @@ else
                 </MudExpansionPanel>
                 <MudExpansionPanel Text="02_plan.json" Expanded="@(_run.Stage == WorkflowStage.AwaitingPlanApproval)">
                     <JsonBlock Json="@_run.PlanJson" Label="Plan artifact" />
+                </MudExpansionPanel>
+                <MudExpansionPanel Text="02_design.json" Expanded="@(_run.Stage == WorkflowStage.AwaitingDesignApproval)">
+                    <JsonBlock Json="@_run.DesignJson" Label="Design artifact" EmptyText="No design: only items marked as UI work are designed." />
+                </MudExpansionPanel>
+                <MudExpansionPanel Text="02_design_check.json">
+                    <JsonBlock Json="@_run.DesignCheckJson" Label="Design check" EmptyText="No design check." />
                 </MudExpansionPanel>
                 <MudExpansionPanel Text="03_dev_result.json">
                     <JsonBlock Json="@_run.DevResultJson" Label="Development result artifact" />
@@ -345,6 +374,8 @@ else
     private DevResultArtifact? _dev;
     private QaReportArtifact? _qa;
     private ReviewReportArtifact? _review;
+    private DesignArtifact? _design;
+    private Factory.Orchestrator.Design.DesignCheck? _designCheck;
     private ReworkInstructionsArtifact? _rework;
     private MemoryContextArtifact? _memory;
     private Factory.Orchestrator.Projects.RunVersionSnapshot? _versions;
@@ -379,14 +410,18 @@ else
             _dev = TryParse<DevResultArtifact>(_run.DevResultJson);
             _qa = TryParse<QaReportArtifact>(_run.QaReportJson);
             _review = TryParse<ReviewReportArtifact>(_run.ReviewJson);
+            _design = TryParse<DesignArtifact>(_run.DesignJson);
+            _designCheck = TryParse<Factory.Orchestrator.Design.DesignCheck>(_run.DesignCheckJson);
             _rework = TryParse<ReworkInstructionsArtifact>(_run.ReworkJson);
             _memory = TryParse<MemoryContextArtifact>(_run.MemoryContextJson);
             _versions = TryParse<Factory.Orchestrator.Projects.RunVersionSnapshot>(_run.AgentVersionsJson);
             _curations = await Memory.GetCurationsAsync(RunId);
             if (_tab < 0)
             {
-                // Open on what matters at this stage: findings at the PR gate, artifacts elsewhere.
-                _tab = _run.Stage == WorkflowStage.AwaitingPrApproval || (_run.Stage == WorkflowStage.Failed && _review is not null) ? 0 : 4;
+                // Open on what matters at this stage: the mockups at the design gate, findings at the PR gate, artifacts elsewhere.
+                _tab = _run.Stage == WorkflowStage.AwaitingDesignApproval || (_run.Stage == WorkflowStage.Failed && _run.FailedAtStage == WorkflowStage.Designing) ? 0
+                    : _run.Stage == WorkflowStage.AwaitingPrApproval || (_run.Stage == WorkflowStage.Failed && _review is not null) ? 1
+                    : 5;
             }
 
             _crumbs =
