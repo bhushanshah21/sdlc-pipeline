@@ -8,6 +8,9 @@ public static class AgentCatalog
 {
     public const string Intake = "intake";
     public const string Planner = "planner";
+
+    /// <summary>Turns an approved plan for UI work into HTML mockups built only from the project's design tokens.</summary>
+    public const string Designer = "designer";
     public const string Developer = "developer";
     public const string Qa = "qa";
     public const string CodebaseReviewer = "reviewer-codebase";
@@ -28,6 +31,7 @@ public static class AgentCatalog
     {
         WorkflowStage.Intake => (Intake, ArtifactKind.Intake),
         WorkflowStage.Planning => (Planner, ArtifactKind.Plan),
+        WorkflowStage.Designing => (Designer, ArtifactKind.Design),
         WorkflowStage.Developing => (Developer, ArtifactKind.DevResult),
         WorkflowStage.QaTesting => (Qa, ArtifactKind.QaReport),
         WorkflowStage.ParallelReview => (CodebaseReviewer, ArtifactKind.Review),

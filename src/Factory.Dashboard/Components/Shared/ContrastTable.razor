@@ -1,0 +1,41 @@
+@using Factory.Orchestrator.Design
+@* The WCAG 2.1 AA result of each $contrast pair in a project's design tokens. *@
+@if (Rows.Count == 0)
+{
+    <MudText Typo="Typo.body2"><em>No contrast pairs are listed in <code>$contrast</code>, so no color pair is checked.</em></MudText>
+}
+else
+{
+    <MudSimpleTable Dense="true" aria-label="Contrast pairs checked against WCAG 2.1 AA">
+        <thead>
+            <tr><th scope="col">Sample</th><th scope="col">Foreground on background</th><th scope="col">Use</th><th scope="col">Ratio</th><th scope="col">Result</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var row in Rows)
+            {
+                <tr>
+                    <td>
+                        @if (row.Use == ContrastUse.Ui)
+                        {
+                            <span class="contrast-sample" style="@($"background-color: {row.BackgroundValue}; border: 3px solid {row.ForegroundValue}")" aria-hidden="true">Aa</span>
+                        }
+                        else
+                        {
+                            <span class="contrast-sample" style="@($"background-color: {row.BackgroundValue}; color: {row.ForegroundValue}")" aria-hidden="true">Sample text</span>
+                        }
+                    </td>
+                    <td><code>@row.Foreground</code> (@row.ForegroundValue) on <code>@row.Background</code> (@row.BackgroundValue)</td>
+                    <td>@DesignTokenParser.Describe(row.Use)</td>
+                    <td>@row.Ratio.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture):1 (needs @row.Required.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture):1)</td>
+                    <td>
+                        <MudChip T="string" Size="Size.Small" Color="@(row.Passes ? Color.Success : Color.Error)" Variant="Variant.Outlined">@(row.Passes ? "Pass" : "Fail")</MudChip>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </MudSimpleTable>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<DesignContrastRecord> Rows { get; set; } = [];
+}

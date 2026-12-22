@@ -30,6 +30,9 @@ app.MapStaticAssets();
 
 // QA screenshots for the Run Detail page's Desktop / Tablet / Mobile tabs (PNG only, inside the run folder).
 app.MapRunScreenshots();
+
+// Design-gate mockups, tokens.css, the style sheet and mockup screenshots (sandboxed; design/ folder only).
+app.MapRunDesignFiles();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

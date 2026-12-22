@@ -41,6 +41,12 @@ public sealed class WorkflowRun
     /// <summary>Times a human rejected the plan and asked for a new one.</summary>
     public int PlanRevisions { get; set; }
 
+    /// <summary>Times a human rejected the mockups and asked for a new design revision.</summary>
+    public int DesignRevisions { get; set; }
+
+    /// <summary>Designer attempts in the current revision (max <see cref="WorkflowLimits.MaxDesignAttempts"/>).</summary>
+    public int DesignAttempts { get; set; }
+
     /// <summary>Feedback from the last rejection, QA failure or review, passed to the next agent.</summary>
     public string? PendingFeedback { get; set; }
 
@@ -49,6 +55,12 @@ public sealed class WorkflowRun
 
     public string? IntakeJson { get; set; }
     public string? PlanJson { get; set; }
+
+    /// <summary>Latest 02_design.json (UI work only).</summary>
+    public string? DesignJson { get; set; }
+
+    /// <summary>Latest 02_design_check.json: tokens used, contrast, mockup rule check and screenshots (written by the orchestrator).</summary>
+    public string? DesignCheckJson { get; set; }
     public string? DevResultJson { get; set; }
     public string? QaReportJson { get; set; }
     public string? ReviewJson { get; set; }
