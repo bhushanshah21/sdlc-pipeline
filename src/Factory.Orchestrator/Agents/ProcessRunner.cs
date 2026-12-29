@@ -10,7 +10,15 @@ public sealed record ProcessSpec(
     string WorkingDirectory,
     string? StandardInput,
     TimeSpan Timeout,
-    IReadOnlyDictionary<string, string>? Environment = null);
+    IReadOnlyDictionary<string, string>? Environment = null)
+{
+    /// <summary>
+    /// Called with each stdout line as it arrives, while the process runs. Return true to keep the line in
+    /// <see cref="ProcessResult.StandardOutput"/>, false to drop it (long streams need not be held in memory).
+    /// An exception thrown by the callback is swallowed and the line is kept.
+    /// </summary>
+    public Func<string, bool>? OnStandardOutputLine { get; init; }
+}
 
 public sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError, TimeSpan Duration, bool TimedOut);
 
@@ -54,7 +62,19 @@ public sealed class ProcessRunner : IProcessRunner
         using var process = new Process { StartInfo = startInfo };
         var stdout = new StringBuilder();
         var stderr = new StringBuilder();
-        process.OutputDataReceived += (_, e) => { if (e.Data is not null) { lock (stdout) { stdout.AppendLine(e.Data); } } };
+        var onLine = spec.OnStandardOutputLine;
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is null || !Keep(onLine, e.Data))
+            {
+                return;
+            }
+
+            lock (stdout)
+            {
+                stdout.AppendLine(e.Data);
+            }
+        };
         process.ErrorDataReceived += (_, e) => { if (e.Data is not null) { lock (stderr) { stderr.AppendLine(e.Data); } } };
 
         var stopwatch = Stopwatch.StartNew();
@@ -109,5 +129,24 @@ public sealed class ProcessRunner : IProcessRunner
         lock (stdout) { output = stdout.ToString(); }
         lock (stderr) { error = stderr.ToString(); }
         return new ProcessResult(timedOut ? -1 : process.ExitCode, output, error, stopwatch.Elapsed, timedOut);
+    }
+
+    private static bool Keep(Func<string, bool>? onLine, string line)
+    {
+        if (onLine is null)
+        {
+            return true;
+        }
+
+        try
+        {
+            return onLine(line);
+        }
+#pragma warning disable CA1031 // Progress reporting must never stop the output from being read.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            return true;
+        }
     }
 }

@@ -173,3 +173,49 @@ a:focus-visible, button:focus-visible, [tabindex]:focus-visible {
     width: 390px;
     max-width: 100%;
 }
+
+/* Live agent progress on the run page. */
+.step-list, .todo-list, .file-list {
+    margin: 4px 0 0 0;
+    padding-left: 0;
+    list-style: none;
+    font-size: 0.875rem;
+}
+
+.step-list li, .todo-list li, .file-list li {
+    padding: 2px 0;
+    word-break: break-word;
+}
+
+.step-list .step-time {
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    color: #4A4A4A;
+    margin-right: 8px;
+}
+
+.step-list .step-error {
+    color: #B3261E;
+}
+
+.step-list .step-message {
+    font-style: italic;
+}
+
+.step-list .step-milestone {
+    font-weight: 600;
+}
+
+.todo-list li {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+}
+
+.todo-list li.done span:first-of-type {
+    text-decoration: line-through;
+    color: #4A4A4A;
+}
+
+.todo-list li.doing {
+    font-weight: 600;
+}

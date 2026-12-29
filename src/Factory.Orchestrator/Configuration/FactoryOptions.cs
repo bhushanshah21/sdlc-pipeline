@@ -114,6 +114,12 @@ public sealed class ClaudeOptions
 
     public int TimeoutSeconds { get; set; } = 900;
 
+    /// <summary>
+    /// Show each agent's steps on the run page while it works: runs the CLI with <c>--output-format stream-json --verbose</c>
+    /// and reads it line by line. False goes back to <c>--output-format json</c>, where nothing shows until the agent finishes.
+    /// </summary>
+    public bool LiveProgress { get; set; } = true;
+
     /// <summary>How many times to re-prompt the agent when its output fails schema validation.</summary>
     public int SchemaRetryCount { get; set; } = 1;
 

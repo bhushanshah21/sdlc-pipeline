@@ -13,7 +13,8 @@ namespace Factory.Orchestrator.Agents;
 /// (inner retry loop) and review cycle 1 raises one Critical OWASP finding (review rework loop), so every
 /// loop can be clicked through. QA writes wireframe PNGs for Desktop / Tablet / Mobile.</para>
 /// </summary>
-public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOptions<FactoryOptions> options, FactoryPaths paths) : IAgentRunner
+public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOptions<FactoryOptions> options, FactoryPaths paths,
+    IAgentProgressStore? progress = null) : IAgentRunner
 {
     private static readonly string[] Routes = ["/", "/sales"];
 
@@ -21,9 +22,24 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
     {
         ArgumentNullException.ThrowIfNull(invocation);
         var delay = options.Value.Claude.SimulatedDelayMilliseconds;
-        if (delay > 0)
+
+        // No working directory: the simulated agents change no files, so the run page shows steps only.
+        using var session = (progress ?? NullAgentProgressStore.Instance).Begin(
+            new AgentProgressStart(invocation.RunId, invocation.AgentName, invocation.Stage, invocation.Attempt));
+        session.SetSession("simulated", "simulated");
+        var steps = SimulatedSteps(invocation);
+        if (invocation.OutputKind == ArtifactKind.DevResult)
         {
-            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            session.SetTodos([new AgentTodo("Implement the plan", "in_progress"), new AgentTodo("Build and run the tests", "pending")]);
+        }
+
+        foreach (var (step, index) in steps.Select((s, i) => (s, i)))
+        {
+            session.Report(new AgentActivity(DateTime.UtcNow, index == 0 ? AgentActivityKind.Started : AgentActivityKind.Tool, step));
+            if (delay > 0)
+            {
+                await Task.Delay(delay / steps.Count, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         var rework = options.Value.Claude.SimulatedScenario == SimulatedScenario.ReworkLoops;
@@ -43,6 +59,7 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
         };
 
         var validation = validator.Validate(invocation.OutputKind, json);
+        session.Complete(validation.IsValid, validation.IsValid ? $"Returned a valid {invocation.OutputKind} (simulated)" : "Simulated artifact broke its schema.");
         return new AgentRunResult
         {
             Succeeded = validation.IsValid,
@@ -55,6 +72,19 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
             SessionId = "simulated",
         };
     }
+
+    /// <summary>The steps the run page shows for a simulated agent: what the real one would roughly do.</summary>
+    private static IReadOnlyList<string> SimulatedSteps(AgentInvocation invocation) => invocation.OutputKind switch
+    {
+        ArtifactKind.DevResult =>
+        [
+            "Session started (simulated)", $"Read .sdlc/runs/{invocation.RunId:D}/02_plan.json", "Edit SampleApp/Components/Pages/Sales.razor",
+            "Run: dotnet build --nologo", "Run: dotnet test --nologo --no-build",
+        ],
+        ArtifactKind.QaReport => ["Session started (simulated)", "Run: dotnet run --project SampleApp", "Run: node audit.mjs (Desktop, Tablet, Mobile)"],
+        ArtifactKind.Review => ["Session started (simulated)", "Run: git diff main...HEAD", "Search for \"FromSqlRaw\""],
+        _ => ["Session started (simulated)", $"Read backlog/{invocation.ItemId}.md", "Return the result"],
+    };
 
     /// <summary>What the real designer does, without an LLM: the sample Sales orders mockup, written into the revision folder.</summary>
     private async Task<DesignArtifact> DesignAsync(AgentInvocation invocation, CancellationToken ct)

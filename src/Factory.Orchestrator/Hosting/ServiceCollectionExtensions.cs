@@ -54,6 +54,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IArtifactSchemaValidator, JsonSchemaArtifactValidator>();
         services.AddSingleton<IArtifactStore>(sp => new FileArtifactStore(sp.GetRequiredService<IProjectContextProvider>()));
         services.AddSingleton<IProcessRunner, ProcessRunner>();
+        // Live progress for the run page: each agent's latest steps (from the CLI's stream) and what git says it changed.
+        services.AddSingleton<IAgentProgressStore, InMemoryAgentProgressStore>();
+        services.AddSingleton<IWorkingTreeChanges, GitWorkingTreeChanges>();
         services.AddSingleton<ClaudeAgentRunner>();
         services.AddSingleton<SimulatedAgentRunner>();
         services.AddSingleton<IAgentRunner>(sp =>

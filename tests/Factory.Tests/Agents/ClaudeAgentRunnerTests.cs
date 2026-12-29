@@ -63,9 +63,20 @@ public sealed class ClaudeAgentRunnerTests : IDisposable
         var args = ClaudeAgentRunner.BuildArguments("planner", "{\"type\":\"object\"}", _paths, _options.Claude);
 
         Assert.Equal(
-            ["-p", "--agent", "planner", "--output-format", "json", "--json-schema", "{\"type\":\"object\"}",
+            ["-p", "--agent", "planner", "--output-format", "stream-json", "--verbose", "--json-schema", "{\"type\":\"object\"}",
              "--add-dir", _paths.RepositoryRoot, "--model", "custom-model", "--max-turns", "12", "--verbose"],
             args);
+    }
+
+    [Fact]
+    public void BuildArguments_WithLiveProgressOff_UsesTheSingleJsonResult()
+    {
+        _options.Claude.LiveProgress = false;
+
+        var args = ClaudeAgentRunner.BuildArguments("planner", "{}", _paths, _options.Claude);
+
+        Assert.Equal(["-p", "--agent", "planner", "--output-format", "json", "--json-schema", "{}"], args.Take(7));
+        Assert.DoesNotContain("--verbose", args);
     }
 
     [Fact]
@@ -83,8 +94,8 @@ public sealed class ClaudeAgentRunnerTests : IDisposable
         var dev = ClaudeAgentRunner.BuildArguments("developer", "{}", _paths, _options.Claude);
         var planner = ClaudeAgentRunner.BuildArguments("planner", "{}", _paths, _options.Claude);
 
-        Assert.Equal(["--permission-mode", "acceptEdits", "--allowedTools", "Bash(dotnet:*)", "Bash(git:*)", "--max-turns", "80"], dev.Skip(9));
-        Assert.Equal(["--permission-mode", "default", "--max-turns", "12"], planner.Skip(9));
+        Assert.Equal(["--permission-mode", "acceptEdits", "--allowedTools", "Bash(dotnet:*)", "Bash(git:*)", "--max-turns", "80"], dev.Skip(10));
+        Assert.Equal(["--permission-mode", "default", "--max-turns", "12"], planner.Skip(10));
     }
 
     [Fact]

@@ -1,0 +1,323 @@
+@using Factory.Orchestrator.Agents
+@implements IAsyncDisposable
+@inject IAgentProgressStore Progress
+@inject IWorkingTreeChanges WorkingTree
+@inject TimeProvider Time
+
+@* What the run's agents are doing right now: their latest steps (from the Claude CLI's stream) and the files changed since they started (from git). *@
+@if (_sessions.Count > 0 || IsExecuting)
+{
+    <MudPaper Class="pa-4 mb-4" Elevation="1" aria-labelledby="live-progress-heading">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-1">
+            <MudText Typo="Typo.h6" HtmlTag="h2" id="live-progress-heading">Live progress</MudText>
+            @if (_sessions.Any(s => s.IsActive))
+            {
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" aria-hidden="true" />
+            }
+        </MudStack>
+        <MudText Typo="Typo.caption" HtmlTag="div" Class="mb-3">
+            Updates while the agent works. Steps come from the Claude CLI; changed files come from git in the project folder,
+            compared with the commit the agent started on.
+        </MudText>
+
+        @if (_sessions.Count == 0)
+        {
+            <MudText Typo="Typo.body2"><em>Waiting for the agent's first step.</em></MudText>
+        }
+
+        @foreach (var session in Visible)
+        {
+            var now = Now;
+            var steps = session.Recent.Reverse().ToList();
+            _git.TryGetValue(session.SessionKey, out var tree);
+            <section class="live-session mb-4" aria-label="@($"{session.AgentName}, {(session.IsActive ? "running" : "finished")}")">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="2" Class="mb-1">
+                    <MudText Typo="Typo.subtitle1" HtmlTag="h3"><strong>@session.AgentName</strong></MudText>
+                    <MudText Typo="Typo.body2">@session.Stage.ToDisplayName() · attempt @session.Attempt</MudText>
+                    @if (session.IsActive)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info" Icon="@Icons.Material.Filled.Autorenew">Running for @Duration(now - session.StartedUtc)</MudChip>
+                    }
+                    else
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="@(session.Succeeded == true ? Color.Success : Color.Error)">
+                            @(session.Succeeded == true ? "Finished" : "Stopped") after @Duration((session.FinishedUtc ?? now) - session.StartedUtc)
+                        </MudChip>
+                    }
+                    <MudText Typo="Typo.body2">@session.ToolCalls tool call@(session.ToolCalls == 1 ? "" : "s")</MudText>
+                    @if (session.IsActive)
+                    {
+                        <MudText Typo="Typo.body2">· last step @Duration(now - session.LastActivityUtc) ago</MudText>
+                    }
+                    @if (session.Model is not null)
+                    {
+                        <MudText Typo="Typo.caption">· @session.Model</MudText>
+                    }
+                </MudStack>
+
+                @if (session.IsActive && now - session.LastActivityUtc > QuietWarning)
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+                        No new step for @Duration(now - session.LastActivityUtc). The agent may be thinking or waiting for a long command such as a build.
+                    </MudAlert>
+                }
+
+                @if (session.IsActive && steps.FirstOrDefault() is { } latest)
+                {
+                    <MudText Typo="Typo.body2" Class="mb-2" aria-live="polite">Now: @latest.Summary</MudText>
+                }
+
+                <MudGrid Spacing="3">
+                    @if (session.Todos.Count > 0)
+                    {
+                        var done = session.Todos.Count(t => t.IsDone);
+                        <MudItem xs="12" md="4">
+                            <MudText Typo="Typo.subtitle2" HtmlTag="h4">The agent's to-do list: @done of @session.Todos.Count done</MudText>
+                            <MudProgressLinear Value="@(100.0 * done / session.Todos.Count)" Color="Color.Primary" Class="my-1" aria-hidden="true" />
+                            <ul class="todo-list">
+                                @foreach (var todo in session.Todos)
+                                {
+                                    <li class="@(todo.IsDone ? "done" : todo.IsInProgress ? "doing" : "")">
+                                        <MudIcon Icon="@(todo.IsDone ? Icons.Material.Filled.CheckBox : todo.IsInProgress ? Icons.Material.Filled.PlayArrow : Icons.Material.Filled.CheckBoxOutlineBlank)"
+                                                 Size="Size.Small" aria-hidden="true" />
+                                        <span>@todo.Content</span>
+                                        <span class="visually-hidden">(@(todo.IsDone ? "done" : todo.IsInProgress ? "in progress" : "not started"))</span>
+                                    </li>
+                                }
+                            </ul>
+                        </MudItem>
+                    }
+
+                    <MudItem xs="12" md="@(session.Todos.Count > 0 ? 4 : 6)">
+                        <MudText Typo="Typo.subtitle2" HtmlTag="h4">
+                            Recent steps@(session.TotalActivities > steps.Count ? $" (latest {steps.Count} of {session.TotalActivities})" : "")
+                        </MudText>
+                        <ol class="step-list" reversed>
+                            @foreach (var step in _expanded.Contains(session.SessionKey) ? steps : steps.Take(RecentSteps))
+                            {
+                                <li class="@StepClass(step.Kind)">
+                                    <span class="step-time">@step.AtUtc.ToLocalTime().ToString("HH:mm:ss")</span>
+                                    <span>@step.Summary</span>
+                                </li>
+                            }
+                        </ol>
+                        @if (steps.Count > RecentSteps)
+                        {
+                            var key = session.SessionKey;
+                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => Toggle(key))"
+                                       aria-expanded="@(_expanded.Contains(key).ToString().ToLowerInvariant())">
+                                @(_expanded.Contains(key) ? "Show fewer steps" : $"Show all {steps.Count} steps")
+                            </MudButton>
+                        }
+                    </MudItem>
+
+                    <MudItem xs="12" md="@(session.Todos.Count > 0 ? 4 : 6)">
+                        <MudText Typo="Typo.subtitle2" HtmlTag="h4">
+                            Files changed@(tree is { Available: true } ? $" ({tree.Files.Count})" : session.FilesEdited.Count > 0 ? $" by the agent ({session.FilesEdited.Count})" : "")
+                        </MudText>
+                        @if (tree is { Available: true })
+                        {
+                            @if (tree.Branch is not null)
+                            {
+                                <MudText Typo="Typo.caption" HtmlTag="div">On branch <code>@tree.Branch</code>@(session.BaselineCommit is { Length: >= 8 } sha ? $", since commit {sha[..8]}" : "")</MudText>
+                            }
+                            @if (tree.Files.Count == 0)
+                            {
+                                <MudText Typo="Typo.body2"><em>No files changed yet.</em></MudText>
+                            }
+                            else
+                            {
+                                <MudSimpleTable Dense="true" aria-label="@($"Files changed since {session.AgentName} started")">
+                                    <thead><tr><th scope="col">File</th><th scope="col">Change</th><th scope="col">Lines</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var file in tree.Files)
+                                        {
+                                            <tr>
+                                                <td><code>@file.Path</code></td>
+                                                <td>
+                                                    @file.Kind
+                                                    @if (file.ChangedBeforeAgent)
+                                                    {
+                                                        <MudText Typo="Typo.caption" HtmlTag="span" title="This file already had uncommitted changes when the agent started."> (changed before)</MudText>
+                                                    }
+                                                </td>
+                                                <td>@Lines(file)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </MudSimpleTable>
+                            }
+                        }
+                        else if (session.FilesEdited.Count > 0)
+                        {
+                            <ul class="file-list">
+                                @foreach (var file in session.FilesEdited)
+                                {
+                                    <li><code>@file</code></li>
+                                }
+                            </ul>
+                            @if (tree?.Error is { } error)
+                            {
+                                <MudText Typo="Typo.caption" HtmlTag="div">Git could not be read, so this lists the files the agent edited: @error</MudText>
+                            }
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body2"><em>@(tree?.Error ?? (session.WorkingDirectory is null ? "No files to show for this agent." : "Checking git..."))</em></MudText>
+                        }
+                    </MudItem>
+                </MudGrid>
+            </section>
+        }
+
+        @if (_sessions.Count > Visible.Count)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => _showEarlier = !_showEarlier)" aria-expanded="@_showEarlier.ToString().ToLowerInvariant()">
+                @(_showEarlier ? "Hide earlier agents" : $"Show earlier agents ({_sessions.Count - Visible.Count})")
+            </MudButton>
+        }
+    </MudPaper>
+}
+
+@code {
+    private const int RecentSteps = 12;
+    private static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan GitEvery = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan QuietWarning = TimeSpan.FromMinutes(2);
+
+    [Parameter, EditorRequired] public Guid RunId { get; set; }
+
+    /// <summary>The run says an agent is running (shown before the first step arrives).</summary>
+    [Parameter] public bool IsExecuting { get; set; }
+
+    private IReadOnlyList<AgentProgressSnapshot> _sessions = [];
+    private readonly Dictionary<Guid, WorkingTreeReport> _git = [];
+    private readonly HashSet<Guid> _expanded = [];
+    private readonly CancellationTokenSource _stop = new();
+    private CancellationToken _token;
+    private DateTime _lastGit = DateTime.MinValue;
+    private int _changed;
+    private bool _showEarlier;
+
+    private DateTime Now => Time.GetUtcNow().UtcDateTime;
+
+    /// <summary>Running agents and the newest finished one; the rest behind "Show earlier agents".</summary>
+    private IReadOnlyList<AgentProgressSnapshot> Visible
+    {
+        get
+        {
+            if (_showEarlier)
+            {
+                return _sessions;
+            }
+
+            var active = _sessions.Where(s => s.IsActive).ToList();
+            return active.Count > 0 ? active : _sessions.Take(1).ToList();
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        _token = _stop.Token;
+        Progress.ProgressChanged += OnProgressChanged;
+        _sessions = Progress.ForRun(RunId);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && RendererInfo.IsInteractive)
+        {
+            await RefreshGitAsync(includeFinished: true);
+            StateHasChanged();
+            _ = LoopAsync();
+        }
+    }
+
+    /// <summary>Re-renders once a second at most (steps can arrive many times a second) and asks git every few seconds.</summary>
+    private async Task LoopAsync()
+    {
+        using var timer = new PeriodicTimer(Tick);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_token))
+            {
+                var changed = Interlocked.Exchange(ref _changed, 0) == 1;
+                var active = _sessions.Any(s => s.IsActive);
+                if (!changed && !active)
+                {
+                    continue;
+                }
+
+                await InvokeAsync(async () =>
+                {
+                    _sessions = Progress.ForRun(RunId);
+                    if (Now - _lastGit >= GitEvery)
+                    {
+                        await RefreshGitAsync(includeFinished: changed);
+                    }
+
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            // Page closed.
+        }
+    }
+
+    private async Task RefreshGitAsync(bool includeFinished)
+    {
+        _lastGit = Now;
+        foreach (var session in _sessions.Where(s => s.WorkingDirectory is not null && (s.IsActive || includeFinished || !_git.ContainsKey(s.SessionKey))))
+        {
+            _git[session.SessionKey] = await WorkingTree.ReadAsync(session.WorkingDirectory!, session.BaselineCommit, session.DirtyAtStart, _token);
+        }
+    }
+
+    private void OnProgressChanged(object? sender, Guid runId)
+    {
+        if (runId == RunId)
+        {
+            Interlocked.Exchange(ref _changed, 1);
+        }
+    }
+
+    private void Toggle(Guid key)
+    {
+        if (!_expanded.Remove(key))
+        {
+            _expanded.Add(key);
+        }
+    }
+
+    private static string StepClass(AgentActivityKind kind) => kind switch
+    {
+        AgentActivityKind.ToolFailed => "step-error",
+        AgentActivityKind.Message => "step-message",
+        AgentActivityKind.Started or AgentActivityKind.Finished or AgentActivityKind.Retry => "step-milestone",
+        _ => "",
+    };
+
+    private static string Lines(WorkingTreeFile file) =>
+        file.Added is null && file.Deleted is null ? "" : $"+{file.Added ?? 0} −{file.Deleted ?? 0}";
+
+    internal static string Duration(TimeSpan span)
+    {
+        if (span < TimeSpan.Zero)
+        {
+            span = TimeSpan.Zero;
+        }
+
+        return span.TotalSeconds < 60 ? $"{(int)span.TotalSeconds}s"
+            : span.TotalMinutes < 60 ? $"{(int)span.TotalMinutes}m {span.Seconds:00}s"
+            : $"{(int)span.TotalHours}h {span.Minutes:00}m";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Progress.ProgressChanged -= OnProgressChanged;
+        await _stop.CancelAsync();
+        _stop.Dispose();
+    }
+}

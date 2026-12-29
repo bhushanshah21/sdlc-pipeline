@@ -10,11 +10,13 @@ using Microsoft.Extensions.Options;
 namespace Factory.Orchestrator.Agents;
 
 /// <summary>
-/// Runs <c>claude -p --agent &lt;name&gt; --output-format json --json-schema &lt;schema&gt;</c> in the project repository (the schema is
-/// the CLI copy from <see cref="ClaudeCliSchema"/>),
-/// sends the prompt on stdin, validates the returned artifact against the JSON Schema and records
-/// duration and token metrics. When the output breaks the schema, the agent is re-prompted with the
-/// validation errors up to <see cref="ClaudeOptions.SchemaRetryCount"/> times.
+/// Runs <c>claude -p --agent &lt;name&gt; --output-format stream-json --verbose --json-schema &lt;schema&gt;</c> in the project
+/// repository (the schema is the CLI copy from <see cref="ClaudeCliSchema"/>), sends the prompt on stdin, validates the
+/// returned artifact against the JSON Schema and records duration and token metrics. When the output breaks the schema,
+/// the agent is re-prompted with the validation errors up to <see cref="ClaudeOptions.SchemaRetryCount"/> times.
+/// <para>Each stream line is summarised into <see cref="IAgentProgressStore"/> as it arrives, so the run page can show
+/// the agent's steps while it works; only the final result line is kept for parsing. With
+/// <see cref="ClaudeOptions.LiveProgress"/> off it uses <c>--output-format json</c> as before.</para>
 /// </summary>
 public sealed partial class ClaudeAgentRunner : IAgentRunner
 {
@@ -25,13 +27,19 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
     private readonly FactoryPaths _paths;
     private readonly ClaudeOptions _options;
     private readonly ILogger<ClaudeAgentRunner> _logger;
+    private readonly IAgentProgressStore _progress;
+    private readonly IWorkingTreeChanges? _workingTree;
+    private readonly TimeProvider _time;
 
     public ClaudeAgentRunner(
         IProcessRunner processRunner,
         IArtifactSchemaValidator validator,
         FactoryPaths paths,
         IOptions<FactoryOptions> options,
-        ILogger<ClaudeAgentRunner>? logger = null)
+        ILogger<ClaudeAgentRunner>? logger = null,
+        IAgentProgressStore? progress = null,
+        IWorkingTreeChanges? workingTree = null,
+        TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         _processRunner = processRunner;
@@ -39,6 +47,9 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
         _paths = paths;
         _options = options.Value.Claude;
         _logger = logger ?? NullLogger<ClaudeAgentRunner>.Instance;
+        _progress = progress ?? NullAgentProgressStore.Instance;
+        _workingTree = workingTree;
+        _time = time ?? TimeProvider.System;
     }
 
     public async Task<AgentRunResult> RunAsync(AgentInvocation invocation, CancellationToken cancellationToken)
@@ -74,6 +85,24 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
         }
 
         var arguments = BuildArguments(invocation.AgentName, schemaText, paths, _options);
+
+        // The commit the agent starts on, so the run page can ask git what changed since (committed or not).
+        var (baseline, dirty) = _workingTree is null
+            ? (null, [])
+            : await _workingTree.CaptureBaselineAsync(paths.WorkspaceDirectory, cancellationToken).ConfigureAwait(false);
+        using var session = _progress.Begin(new AgentProgressStart(invocation.RunId, invocation.AgentName, invocation.Stage, invocation.Attempt,
+            paths.WorkspaceDirectory, baseline, dirty));
+
+        var outcome = await RunAttemptsAsync(invocation, paths, arguments, session, cancellationToken).ConfigureAwait(false);
+        session.Complete(outcome.Succeeded, outcome.Succeeded
+            ? $"Returned a valid {invocation.OutputKind} after {outcome.Duration.TotalSeconds:0}s"
+            : FirstLine(outcome.Error));
+        return outcome;
+    }
+
+    private async Task<AgentRunResult> RunAttemptsAsync(AgentInvocation invocation, FactoryPaths paths, IReadOnlyList<string> arguments,
+        IAgentProgressSession session, CancellationToken cancellationToken)
+    {
         var maxAttempts = 1 + Math.Max(0, _options.SchemaRetryCount);
 
         var total = Stopwatch.StartNew();
@@ -84,13 +113,22 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             LogStarting(_logger, invocation.AgentName, invocation.RunId, attempt);
+            if (attempt > 1 && last is not null)
+            {
+                session.Report(new AgentActivity(Now, AgentActivityKind.Retry,
+                    $"The output did not match the {invocation.OutputKind} schema ({last.ValidationErrors.Count} error(s)); asking again"));
+            }
 
+            var stream = new StreamState();
             var spec = new ProcessSpec(
                 _options.ExecutablePath,
                 arguments,
                 paths.WorkspaceDirectory,
                 prompt,
-                TimeSpan.FromSeconds(Math.Max(1, TimeoutFor(invocation.AgentName))));
+                TimeSpan.FromSeconds(Math.Max(1, TimeoutFor(invocation.AgentName))))
+            {
+                OnStandardOutputLine = _options.LiveProgress ? line => OnStreamLine(line, paths.WorkspaceDirectory, session, stream) : null,
+            };
 
             ProcessResult process;
             try
@@ -108,7 +146,8 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
 
             if (process.TimedOut)
             {
-                return Fail(AgentFailureKind.TimedOut, $"Agent '{invocation.AgentName}' timed out after {TimeoutFor(invocation.AgentName)}s.",
+                var lastStep = stream.LastStep is null ? "" : $" Last step: {stream.LastStep}";
+                return Fail(AgentFailureKind.TimedOut, $"Agent '{invocation.AgentName}' timed out after {TimeoutFor(invocation.AgentName)}s.{lastStep}",
                     total.Elapsed, usage, attempt, process.ExitCode, raw);
             }
 
@@ -130,7 +169,8 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
                     total.Elapsed, usage, attempt, process.ExitCode, raw, envelope.SessionId);
             }
 
-            var json = envelope.ExtractArtifactJson();
+            // Structured output from the result line first, then the StructuredOutput tool call seen in the stream, then the text.
+            var json = envelope.StructuredJson ?? stream.StructuredOutputJson ?? envelope.ExtractArtifactJson();
             var validation = json is null
                 ? SchemaValidationResult.Invalid("The agent did not return a JSON object.")
                 : _validator.Validate(invocation.OutputKind, json);
@@ -172,6 +212,44 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
         return last! with { Duration = total.Elapsed, Usage = usage };
     }
 
+    /// <summary>Summarises one stream line into the progress session. Returns whether to keep the line for parsing the result.</summary>
+    private bool OnStreamLine(string line, string workingDirectory, IAgentProgressSession session, StreamState stream)
+    {
+        var parsed = ClaudeStreamParser.Parse(line, workingDirectory, Now);
+        if (parsed.Model is not null || parsed.SessionId is not null)
+        {
+            session.SetSession(parsed.Model, parsed.SessionId);
+        }
+
+        if (parsed.Todos is not null)
+        {
+            session.SetTodos(parsed.Todos);
+        }
+
+        if (parsed.StructuredOutputJson is not null)
+        {
+            stream.StructuredOutputJson = parsed.StructuredOutputJson;
+        }
+
+        foreach (var activity in parsed.Activities)
+        {
+            session.Report(activity);
+            stream.LastStep = activity.Summary;
+        }
+
+        // Keep the result line (what --output-format json would print) and anything that is not JSON, such as a crash message.
+        return !parsed.IsJson || parsed.IsResult;
+    }
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    /// <summary>Written by the process's output thread, read after it exits.</summary>
+    private sealed class StreamState
+    {
+        public volatile string? StructuredOutputJson;
+        public volatile string? LastStep;
+    }
+
     /// <summary>The exact CLI arguments, exposed for tests and for the README.</summary>
     public static IReadOnlyList<string> BuildArguments(string agentName, string schemaText, FactoryPaths paths, ClaudeOptions options)
     {
@@ -182,9 +260,18 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
         {
             "-p",
             "--agent", agentName,
-            "--output-format", "json",
-            "--json-schema", schemaText,
         };
+        if (options.LiveProgress)
+        {
+            // stream-json prints every message as it happens; in print mode the CLI refuses it without --verbose.
+            args.AddRange(["--output-format", "stream-json", "--verbose"]);
+        }
+        else
+        {
+            args.AddRange(["--output-format", "json"]);
+        }
+
+        args.AddRange(["--json-schema", schemaText]);
 
         if (!paths.IsProjectRepository)
         {
