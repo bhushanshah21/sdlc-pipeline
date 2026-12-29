@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Factory.Contracts.Artifacts;
 using Factory.Orchestrator.Agents;
+using Factory.Orchestrator.Design;
 
 namespace Factory.Tests.Infrastructure;
 
@@ -24,6 +25,14 @@ public sealed class FakeAgentRunner : IAgentRunner
         if (Override is not null && await Override(invocation, cancellationToken) is { } custom)
         {
             return custom;
+        }
+
+        if (invocation.OutputKind == ArtifactKind.Design)
+        {
+            // Like the real designer: write the mockup files into the revision folder named in the prompt.
+            var (revision, directory, sha) = SimulatedDesignPrompt.Values(invocation.Prompt);
+            await SampleMockup.WriteAsync(Path.Combine(invocation.Paths!.RunDirectory(invocation.RunId), directory), cancellationToken);
+            return Success(FactoryJson.Serialize(SampleMockup.Design(invocation.RunId, invocation.ItemId, revision, sha)));
         }
 
         object artifact = invocation.OutputKind switch

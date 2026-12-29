@@ -31,6 +31,12 @@ public sealed class FactoryAssetCatalog(string templatesDirectory, string schema
 
     public string SchemasDirectory { get; } = Path.GetFullPath(schemasDirectory);
 
+    /// <summary>
+    /// templates/design/tokens.json: the default design tokens copied into a project that has none. Kept outside
+    /// templates/project/ because the project owns its copy: it is never tracked, upgraded or overwritten.
+    /// </summary>
+    public string DesignTokensTemplate => Path.GetFullPath(Path.Combine(TemplatesDirectory, "..", "design", "tokens.json"));
+
     public async Task<IReadOnlyList<MasterAsset>> ListAsync(CancellationToken cancellationToken)
     {
         var assets = new List<MasterAsset>();

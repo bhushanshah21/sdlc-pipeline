@@ -11,6 +11,7 @@ internal static class TestProjects
         var root = new TempDirectory();
         CopyDirectory(Path.Combine(RepoPaths.Root, "templates", "project"), root.Combine("templates", "project"));
         CopyDirectory(Path.Combine(RepoPaths.Root, ".sdlc", "schemas"), root.Combine(".sdlc", "schemas"));
+        CopyDirectory(Path.Combine(RepoPaths.Root, "templates", "design"), root.Combine("templates", "design"));
         File.WriteAllText(root.Combine("EnterpriseFactory.sln"), "");
         return root;
     }

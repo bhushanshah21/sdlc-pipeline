@@ -28,7 +28,7 @@ public sealed class ProjectRunTests : IDisposable
         var versions = FactoryJson.Deserialize<RunVersionSnapshot>(run.AgentVersionsJson!);
         Assert.Equal(FactoryVersion.Current, versions.ManifestFactoryVersion);
         Assert.Equal(project.Key, versions.ProjectKey);
-        Assert.Equal(8, versions.Agents.Count);
+        Assert.Equal(9, versions.Agents.Count);
         Assert.All(versions.Agents, a =>
         {
             Assert.Equal(TestProjects.AgentVersion(a.Name), a.Version);
@@ -36,7 +36,7 @@ public sealed class ProjectRunTests : IDisposable
             Assert.False(a.ChangedLocally);
             Assert.Equal(64, a.Sha256.Length);
         });
-        Assert.Contains($"agents: curator {TestProjects.AgentVersion("curator")}, developer {TestProjects.AgentVersion("developer")}", run.Steps[0].Message,
+        Assert.Contains($"agents: curator {TestProjects.AgentVersion("curator")}, designer {TestProjects.AgentVersion("designer")}, developer {TestProjects.AgentVersion("developer")}", run.Steps[0].Message,
             StringComparison.Ordinal);
 
         // The run's own copy lives in the project's (git-ignored) run folder, never in the factory.

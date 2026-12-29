@@ -14,17 +14,25 @@ public sealed class EngineHarness : IDisposable
 {
     private readonly TempDirectory _root = new();
 
-    public EngineHarness(IWorkspaceVerifier? verifier = null, IMemoryRecall? recall = null, IMemoryCurationQueue? curations = null)
+    public EngineHarness(IWorkspaceVerifier? verifier = null, IMemoryRecall? recall = null, IMemoryCurationQueue? curations = null,
+        FactoryOptions? options = null, Orchestrator.Design.IMockupCapture? mockupCapture = null)
     {
         File.Copy(RepoPaths.SampleBacklog("FEAT-001.md"), _root.Combine("backlog", "FEAT-001.md").EnsureDirectory());
         File.Copy(RepoPaths.SampleBacklog("BUG-001.md"), _root.Combine("backlog", "BUG-001.md"));
+        File.Copy(RepoPaths.SampleBacklog("FEAT-002.md"), _root.Combine("backlog", "FEAT-002.md"));
+
+        // The factory default tokens live in templates/design/ of the factory root (here: the harness root).
+        File.Copy(Path.Combine(RepoPaths.Root, "templates", "design", "tokens.json"), _root.Combine("templates", "design", "tokens.json").EnsureDirectory());
 
         Paths = new FactoryPaths(_root.Path);
         Intake = new MarkdownIntakeProvider(Paths.BacklogDirectory);
         Db = new SqliteDbContextFactory();
         Engine = new WorkflowEngine(Db, Intake, Agents, new JsonSchemaArtifactValidator(), new FileArtifactStore(Paths), Queue,
-            new RunNotifier(), Paths, verifier: verifier, memoryRecall: recall, curationQueue: curations);
+            new RunNotifier(), Paths, verifier: verifier, memoryRecall: recall, curationQueue: curations,
+            options: options is null ? null : Microsoft.Extensions.Options.Options.Create(options), mockupCapture: mockupCapture);
     }
+
+    public string Root => _root.Path;
 
     public FactoryPaths Paths { get; }
     public MarkdownIntakeProvider Intake { get; }

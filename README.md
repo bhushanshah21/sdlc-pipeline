@@ -15,7 +15,13 @@ which factory version and which agent versions built it.
                   agent      agent        (human)                    agent       agent   codebase+security     (human)
                                             │ reject ▲                  ▲  QA fail ┘         +uiux agents
                                             └────────┘                  └──── changes requested / PR rejected ┘
+UI work only (ui: true):  Awaiting Plan Approval ──► Designing ──► Awaiting Design Approval ──► Developing
+                                                      agent            (human, reject ▲ redesigns)
 ```
+
+UI items get a **Design stage** between the plan and the code: the Designer Agent makes clickable HTML mockups built
+only from the project's **design tokens** (`design/tokens.json`), and a person approves them before any code is
+written. See section 9.
 
 Episodic memory (Step 3): before Intake and Planning the orchestrator recalls the most similar **approved** runs and
 the most relevant **lessons learned** from Qdrant (`00_memory_context.json`), and after a person approves or rejects
@@ -33,14 +39,17 @@ EnterpriseFactory.sln
 │   ├── Factory.Contracts/      Artifact records (00–06), WorkflowStage, IIntakeProvider, JSON Schema validator
 │   ├── Factory.Orchestrator/   Workflow engine, Claude agent runner, EF Core state store + migrations,
 │   │                           Memory/ (embedders, Qdrant, recall, curator), Projects/ (registry, per-project paths,
-│   │                           manifest, install/upgrade, pull requests)
+│   │                           manifest, install/upgrade, pull requests), Design/ (tokens, contrast, mockup check)
 │   └── Factory.Dashboard/      Blazor Web App (Interactive Server, MudBlazor): projects, backlog, Kanban board, run detail, memory
 ├── tests/Factory.Tests/        xUnit: no database, Claude CLI, git remote or GitHub needed (SQLite + fakes)
-├── templates/project/          MASTER copies installed into projects: CLAUDE.md, .claude/agents/*.md (8 agents),
+├── templates/project/          MASTER copies installed into projects: CLAUDE.md, .claude/agents/*.md (9 agents),
 │                               .claude/rules/*.md, backlog/README.md. Each has a `version:` line.
 ├── .sdlc/schemas/              JSON Schemas for every hand-off (embedded into Factory.Contracts, copied into projects)
 ├── examples/SampleSales/       Example project (Blazor + EF Core, T-SQL, SSRS) with FEAT-001 and BUG-001 in its backlog/
+├── templates/design/tokens.json  Default design tokens, copied once into a project that has none (the project owns its copy)
 ├── tools/playwright-audit/     audit.mjs: Desktop/Tablet/Mobile screenshots, overflow and WCAG 2.1 AA (axe-core) checks
+│                               (also of static mockups with --serve)
+├── tools/Factory.DesignTokens/ check / build / init a project's design tokens (CSS variables, style sheet, contrast)
 ├── CLAUDE.md                   Rules for working on the factory itself
 └── docker-compose.yml          Local SQL Server 2022 and Qdrant (episodic memory)
 ```
@@ -57,6 +66,8 @@ A registered project repository looks like this after **Install factory files**:
 ├── .sdlc/runs/<runId>/         run artifacts, git-ignored (install adds .sdlc/runs/ to .gitignore)
 ├── .factory/manifest.json      factory version + every installed file's version and SHA-256 (commit it)
 ├── backlog/*.md                the project's work items
+├── design/tokens.json          yours: colors, fonts, sizes, spacing, radii, shadows, contrast pairs (seeded once)
+├── design/tokens.css           generated CSS variables; design/styles.html the color and style sheet
 └── … your code …
 ```
 
@@ -397,6 +408,54 @@ nothing is dropped. Runs from before Step 4 have no project and keep reading the
 `.sdlc/runs/`. New runs always need a registered project. `AddProjectDatabases` adds `factory.Projects.Databases`
 (default 1, SQL Server, for existing projects).
 
+## 9. Design stage: HTML mockups from design tokens
+
+Mark an item as UI work with `ui: true` in its backlog frontmatter (see `examples/SampleSales/backlog/FEAT-002.md`).
+When its plan is approved the run goes to **Designing** instead of Developing:
+
+1. The orchestrator reads the project's `design/tokens.json` (or the factory default when the project has none),
+   writes `tokens.css` and the color and style sheet `styles.html` into `.sdlc/runs/<runId>/design/rev-<n>/`, and runs
+   the **designer** agent with every token's name, CSS variable, value and contrast result.
+2. The designer writes one clickable page per screen (`screens/<id>.html`, every state switchable: default, empty,
+   loading, error, validation) and returns `02_design.json`: screens, states, fields, layout, phone layout,
+   accessibility notes and the tokens used.
+3. The orchestrator checks the mockups use **only tokens**: no hex, `rgb()`, `hsl()` or named colors, no written-out
+   font families, no unknown `var(--…)`, nothing loaded from outside the folder. Problems go back to the designer
+   once; a second failed attempt stops the run at Designing (resume it after a look).
+4. `tools/playwright-audit/audit.mjs --serve` serves the folder on a random loopback port and takes **Desktop
+   (1440x900) and Mobile (390x844)** screenshots with an axe-core WCAG 2.1 AA scan (`02_design_check.json`). If it
+   cannot run (no Node.js or browser), the gate still opens and says why.
+5. **Awaiting Design Approval**: the run page's **Design** tab shows each mockup live (sandboxed iframe, desktop and
+   phone width), the screenshots, fields and states, the color and style sheet and the contrast table. Approve to
+   develop, or reject with feedback for a new revision (`design/rev-2/`, earlier revisions are kept).
+6. The developer gets the approved `02_design.json` and the mockup folder and builds against it with the tokens; QA
+   and the UI/UX reviewer compare the finished screens with the mockups.
+
+`Factory:Design:Enabled` turns the stage off, `Factory:Design:AutoDetectUiWork` also designs unmarked items whose plan
+changes the Blazor layer, and `ui: false` skips it for one item.
+
+### How a team defines and changes its colors
+
+Every color, font, size, spacing step, radius and shadow is a token in `design/tokens.json` (W3C Design Tokens
+format: groups with `$type`, tokens with `$value` and `$description`, aliases such as `"{color.brand.primary}"`).
+Each token becomes a CSS variable: `color.brand.primary` → `--color-brand-primary`. The `$contrast` list names the
+color pairs that appear together (`use`: `text` 4.5:1, `large-text` 3:1, `ui` 3:1) and each is checked against
+WCAG 2.1 AA wherever the tokens are shown.
+
+- **Install** copies `templates/design/tokens.json` into a project without one, with `tokens.css` and `styles.html`.
+  The project owns the file: install and upgrade never overwrite it, and it is not in the manifest.
+- **Change a color**: edit its value, then press **Regenerate** on the project's **Design tokens** tab (it also shows
+  the palette and the contrast results), or run
+  `dotnet run --project tools/Factory.DesignTokens -- build <project folder>`. `check` only validates and exits 1 when
+  a pair fails, for CI. Commit the three files. The next design run uses the new values; each run records the SHA-256
+  of the tokens it used.
+- `design/README.md` in each project explains the format, the default groups (`color.brand`, `color.surface`,
+  `color.text`, `color.border`, `color.status`, `font`, `space`, `radius`, `border-width`, `shadow`, `size`, `motion`)
+  and how to map them onto the app's CSS and MudBlazor theme.
+
+The `AddDesignStage` migration adds four columns to `factory.WorkflowRuns` (`DesignJson`, `DesignCheckJson`,
+`DesignRevisions`, `DesignAttempts`); nothing is dropped.
+
 ## Configuration (`Factory` section)
 
 | Key | Default | Meaning |
@@ -427,6 +486,9 @@ nothing is dropped. Runs from before Step 4 have no project and keep reading the
 | `Memory:DuplicateThreshold` | `0.85` | A similar run scoring strictly above this is a potential duplicate |
 | `Memory:SharedLessonCategories` | `Owasp`, `Accessibility`, `Sql` | Lesson categories other projects may also recall |
 | `Memory:CurateOnApproval`, `Memory:CurateOnRejection` | `true`, `true` | Which PR decisions run the curator |
+| `Design:Enabled` | `true` | Run the Design stage for UI items (`ui: true`) |
+| `Design:AutoDetectUiWork` | `false` | Also design unmarked items whose approved plan changes the Blazor layer |
+| `Design:CaptureScreenshots`, `Design:NodeExecutable`, `Design:CaptureTimeoutSeconds` | `true`, `node`, `300` | Desktop and Mobile mockup screenshots with the audit tool (skipped in Simulated mode) |
 
 ## Durability and resume
 

@@ -1,6 +1,6 @@
 ---
 name: qa
-version: 1.1.0
+version: 1.2.0
 description: Verifies one developer attempt. Runs the project's build and tests, scans SQL scripts and migrations for destructive DDL, starts the target Blazor app, runs the factory's playwright-audit tool for Desktop (1440x900), Tablet (768x1024) and Mobile (390x844) screenshots, overflow checks and WCAG 2.1 AA axe-core scans, and outputs 04_qa_report.json. Never edits code.
 tools: Read, Glob, Grep, Bash
 model: inherit
@@ -49,8 +49,13 @@ developer (at most 3 attempts per review cycle).
      `nodeCount`.
    If the audit cannot run (no browser installed), set `screenshots: []`, `accessibility: []` and say why in
    `reworkInstructions` only as a note; this alone is **not** a `Fail`.
-6. **Stop the app** (kill the process you started) before answering.
-7. **Verdict.** `Fail` when any test fails, the build fails, the app does not start, or any destructive DDL was
+6. **Compare with the approved design** (UI work only, when the prompt includes `02_design.json`). Open each
+   mockup in the mockup folder and its design screenshots (paths in `02_design_check.json` in the run folder) next
+   to your screenshots of the same route. A missing state, field, column or section, or a literal color or font where
+   the mockup uses a token, is one `failures` entry (`test` = `design:<screen id>`, `severity` `High`). Differences
+   in sample data are fine.
+7. **Stop the app** (kill the process you started) before answering.
+8. **Verdict.** `Fail` when any test fails, the build fails, the app does not start, or any destructive DDL was
    found. Otherwise `Pass`. Accessibility, overflow and touch-target findings are reported, not gated here:
    the UI/UX reviewer decides their severity. When `Fail`, `reworkInstructions` tells the developer exactly what
    to fix.

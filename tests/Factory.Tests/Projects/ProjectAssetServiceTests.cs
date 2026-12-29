@@ -205,7 +205,7 @@ public sealed class ProjectAssetServiceTests : IDisposable
 
         var agents = await ProjectAssetService.SnapshotAgentsAsync(_project.Path, _project.Combine(".claude", "agents"), default);
 
-        Assert.Equal(9, agents.Count);
+        Assert.Equal(10, agents.Count);
         var developer = agents.Single(a => a.Name == "developer");
         Assert.True(developer.ChangedLocally);
         Assert.Equal(TestProjects.AgentVersion("developer"), developer.InstalledVersion);

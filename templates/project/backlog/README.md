@@ -9,6 +9,7 @@ type: feature         # required: feature | bug | chore | spike
 priority: medium      # critical | high | medium | low (default: medium)
 status: pending       # pending | in-progress | completed (the factory updates this)
 title: Short title    # optional; falls back to the first "# " heading
+ui: true              # optional: UI work. After plan approval the designer makes HTML mockups for you to approve first
 ---
 
 # Short title

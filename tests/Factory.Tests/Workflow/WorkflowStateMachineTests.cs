@@ -96,11 +96,40 @@ public sealed class WorkflowStateMachineTests
     }
 
     [Fact]
-    public void ApprovalGates_AreTheTwoAwaitingStages()
+    public void ApprovalGates_AreTheThreeAwaitingStages()
     {
         var gates = Enum.GetValues<WorkflowStage>().Where(s => s.IsApprovalGate()).ToList();
 
-        Assert.Equal([WorkflowStage.AwaitingPlanApproval, WorkflowStage.AwaitingPrApproval], gates);
+        Assert.Equal([WorkflowStage.AwaitingPlanApproval, WorkflowStage.AwaitingPrApproval, WorkflowStage.AwaitingDesignApproval], gates);
+    }
+
+    [Theory]
+    [InlineData(true, false, WorkflowStage.Developing)]
+    [InlineData(true, true, WorkflowStage.Designing)]
+    [InlineData(false, true, WorkflowStage.Planning)]
+    public void PlanDecision_SendsUiWorkToDesigning(bool approved, bool designRequired, WorkflowStage expected) =>
+        Assert.Equal(expected, WorkflowStateMachine.OnPlanDecision(approved, designRequired));
+
+    [Theory]
+    [InlineData(true, 1, WorkflowStage.AwaitingDesignApproval)]
+    [InlineData(false, 1, WorkflowStage.Designing)]
+    [InlineData(false, 2, WorkflowStage.Failed)]
+    public void AfterDesign_RetriesOnceThenFails(bool clean, int attempts, WorkflowStage expected) =>
+        Assert.Equal(expected, WorkflowStateMachine.AfterDesign(clean, attempts));
+
+    [Fact]
+    public void DesignGate_ApproveDevelops_RejectRedesigns()
+    {
+        Assert.Equal(WorkflowStage.Developing, WorkflowStateMachine.OnDesignDecision(approved: true));
+        Assert.Equal(WorkflowStage.Designing, WorkflowStateMachine.OnDesignDecision(approved: false));
+        Assert.True(WorkflowStateMachine.CanTransition(WorkflowStage.AwaitingPlanApproval, WorkflowStage.Designing));
+        Assert.True(WorkflowStateMachine.CanTransition(WorkflowStage.Designing, WorkflowStage.AwaitingDesignApproval));
+        Assert.True(WorkflowStateMachine.CanTransition(WorkflowStage.AwaitingDesignApproval, WorkflowStage.Developing));
+        Assert.False(WorkflowStateMachine.CanTransition(WorkflowStage.Designing, WorkflowStage.Developing));
+        Assert.Equal([ArtifactKind.Intake, ArtifactKind.Plan, ArtifactKind.Design], WorkflowStateMachine.PrerequisitesFor(WorkflowStage.AwaitingDesignApproval));
+        Assert.True(WorkflowStage.Designing.IsAgentStage());
+        Assert.Equal(9, (int)WorkflowStage.Designing);
+        Assert.Equal(10, (int)WorkflowStage.AwaitingDesignApproval);
     }
 
     [Theory]

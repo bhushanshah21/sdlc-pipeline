@@ -3,6 +3,7 @@
 @inject ProjectRegistry Registry
 @inject WorkflowQueries Queries
 @inject ISnackbar Snackbar
+@inject Factory.Orchestrator.Configuration.FactoryPaths FactoryPaths
 
 <PageTitle>@(_project?.Name ?? "Project") · Enterprise Factory</PageTitle>
 
@@ -25,7 +26,7 @@
     </MudStack>
     <MudText Typo="Typo.body2" Class="mb-4"><code>@_project.LocalPath</code>@(_project.GitHubRepository is null ? "" : $" · {_project.GitHubRepository} ({_project.DefaultBranch})") · Database: @ProjectDatabasesText.Describe(_project.Databases)</MudText>
 
-    <MudTabs Elevation="1" Rounded="true" TabPanelsClass="pa-4" ApplyEffectsToContainer="true">
+    <MudTabs Elevation="1" Rounded="true" TabPanelsClass="pa-4" ApplyEffectsToContainer="true" @bind-ActivePanelIndex="_tab">
         <MudTabPanel Text="@($"Agents and files{(_report is null ? "" : _report.UpgradesAvailable + _report.LocalChanges + _report.Retired > 0 ? " (!)" : "")}")">
             @if (_report is null)
             {
@@ -114,6 +115,9 @@
                 }
             }
         </MudTabPanel>
+        <MudTabPanel Text="@($"Design tokens{(_tokens is { Source.Result.Errors.Count: > 0 } ? " (!)" : "")}")">
+            <DesignTokensPanel Status="_tokens" Busy="_busy" OnSeed="SeedTokensAsync" OnBuild="BuildTokensAsync" />
+        </MudTabPanel>
         <MudTabPanel Text="Settings">
             <ProjectForm Model="_model" Busy="_busy" SubmitText="Save settings" OnSubmit="SaveAsync" OnDetect="DetectAsync" />
             <MudDivider Class="my-4" />
@@ -144,6 +148,11 @@
 @code {
     [Parameter] public Guid ProjectId { get; set; }
 
+    /// <summary>?tab=tokens opens the Design tokens tab (linked from the design gate and the docs).</summary>
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+
+    private int _tab;
+
     private FactoryProject? _project;
     private ProjectAssetReport? _report;
     private ProjectFormModel _model = new();
@@ -151,10 +160,15 @@
     private readonly HashSet<string> _selected = new(StringComparer.Ordinal);
     private IReadOnlyList<AssetChange> _lastChanges = [];
     private bool _overwrite;
+    private Factory.Orchestrator.Design.DesignTokenStatus? _tokens;
     private bool _busy;
     private string? _error;
 
-    protected override async Task OnParametersSetAsync() => await LoadAsync(resetForm: true);
+    protected override async Task OnParametersSetAsync()
+    {
+        _tab = string.Equals(Tab, "tokens", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        await LoadAsync(resetForm: true);
+    }
 
     private async Task LoadAsync(bool resetForm = false)
     {
@@ -175,6 +189,9 @@
             _runs = await Queries.GetRunsAsync(ProjectId, 20);
             _error = null;
             _report = await Registry.InspectAsync(ProjectId);
+            _tokens = Directory.Exists(_project.LocalPath)
+                ? await Factory.Orchestrator.Design.DesignTokenStore.InspectAsync(_project.LocalPath, FactoryPaths.FactoryRoot, CancellationToken.None)
+                : null;
         }
         catch (Exception ex)
         {
@@ -215,6 +232,21 @@
         _lastChanges = result.Changes;
         _selected.Clear();
         return $"Upgraded {result.Written} file(s), removed {result.Removed}; {result.Skipped.Count()} skipped.";
+    });
+
+    private Task SeedTokensAsync() => ActAsync(async () =>
+    {
+        var changes = await Factory.Orchestrator.Design.DesignTokenStore.SeedAsync(_project!.LocalPath,
+            Factory.Orchestrator.Design.DesignTokenStore.DefaultTokensPath(FactoryPaths.FactoryRoot), CancellationToken.None);
+        _lastChanges = changes;
+        return changes.Count == 0 ? "The repository already has design/tokens.json; nothing changed." : "Added design/tokens.json, tokens.css and styles.html. Commit them in the project repository.";
+    });
+
+    private Task BuildTokensAsync() => ActAsync(async () =>
+    {
+        var changes = await Factory.Orchestrator.Design.DesignTokenStore.BuildAsync(_project!.LocalPath, CancellationToken.None);
+        _lastChanges = changes;
+        return changes.All(c => c.Action == AssetAction.Unchanged) ? "tokens.css and styles.html were already up to date." : "Regenerated tokens.css and styles.html. Commit them with tokens.json.";
     });
 
     private Task SaveAsync() => ActAsync(async () =>

@@ -15,6 +15,9 @@ public enum ArtifactKind
 
     /// <summary>06_curated_memory.json: the Memory Curator Agent's output after a human PR decision.</summary>
     CuratedMemory = 8,
+
+    /// <summary>02_design.json: the Designer Agent's screens, states and fields, with HTML mockups in design/rev-&lt;n&gt;/.</summary>
+    Design = 9,
 }
 
 public static class ArtifactFiles
@@ -32,6 +35,7 @@ public static class ArtifactFiles
         ArtifactKind.ReworkInstructions => "rework_instructions.json",
         ArtifactKind.MemoryContext => "00_memory_context.json",
         ArtifactKind.CuratedMemory => "06_curated_memory.json",
+        ArtifactKind.Design => "02_design.json",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
 
@@ -46,6 +50,7 @@ public static class ArtifactFiles
         ArtifactKind.ReworkInstructions => "06_rework_instructions.schema.json",
         ArtifactKind.MemoryContext => "00_memory_context.schema.json",
         ArtifactKind.CuratedMemory => "06_curated_memory.schema.json",
+        ArtifactKind.Design => "02_design.schema.json",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
 
@@ -67,6 +72,7 @@ public static class ArtifactFiles
         ArtifactKind.ReworkInstructions => typeof(ReworkInstructionsArtifact),
         ArtifactKind.MemoryContext => typeof(MemoryContextArtifact),
         ArtifactKind.CuratedMemory => typeof(CuratedMemoryRecord),
+        ArtifactKind.Design => typeof(DesignArtifact),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
 }

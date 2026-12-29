@@ -31,6 +31,7 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
         {
             ArtifactKind.Intake => FactoryJson.Serialize(SampleArtifacts.Intake(invocation.RunId, invocation.ItemId)),
             ArtifactKind.Plan => FactoryJson.Serialize(SampleArtifacts.Plan(invocation.RunId, invocation.ItemId)),
+            ArtifactKind.Design => FactoryJson.Serialize(await DesignAsync(invocation, cancellationToken).ConfigureAwait(false)),
             ArtifactKind.DevResult => FactoryJson.Serialize(rework && invocation is { ReviewCycle: 0, Attempt: 1 }
                 ? SampleArtifacts.FailedBuild(invocation.RunId, invocation.ItemId, invocation.Attempt)
                 : SampleArtifacts.DevResult(invocation.RunId, invocation.Attempt, invocation.ItemId, invocation.ReviewCycle)),
@@ -53,6 +54,14 @@ public sealed class SimulatedAgentRunner(IArtifactSchemaValidator validator, IOp
             Usage = new AgentUsage(1200, 400, 0, 0, 0m),
             SessionId = "simulated",
         };
+    }
+
+    /// <summary>What the real designer does, without an LLM: the sample Sales orders mockup, written into the revision folder.</summary>
+    private async Task<DesignArtifact> DesignAsync(AgentInvocation invocation, CancellationToken ct)
+    {
+        var (revision, directory, sha) = SimulatedDesignPrompt.Values(invocation.Prompt);
+        await Design.SampleMockup.WriteAsync(Path.Combine((invocation.Paths ?? paths).RunDirectory(invocation.RunId), directory), ct).ConfigureAwait(false);
+        return Design.SampleMockup.Design(invocation.RunId, invocation.ItemId, revision, sha);
     }
 
     /// <summary>What the real QA agent does with tools/playwright-audit, minus the browser: PNGs plus ui-audit-report.json.</summary>

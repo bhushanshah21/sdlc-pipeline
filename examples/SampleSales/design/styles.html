@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design tokens · color and style sheet</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+body { margin: 0; background: var(--color-surface-base); color: var(--color-text-primary); font-family: var(--font-family-sans); line-height: 1.5; }
+main { max-width: var(--size-content-max); margin: 0 auto; padding: var(--space-6); }
+code { font-family: var(--font-family-mono); font-size: 0.875em; }
+.lead, .desc { color: var(--color-text-secondary); }
+.summary { padding: var(--space-3); border-radius: var(--radius-md); font-weight: 700; }
+.summary.ok { background: var(--color-status-success-surface); }
+.summary.bad { background: var(--color-status-danger-surface); }
+td.ok { color: var(--color-status-success); font-weight: 700; }
+td.bad { color: var(--color-status-danger); font-weight: 700; }
+.swatches { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-4); }
+.swatches li { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--color-border-default); border-radius: var(--radius-md); padding: var(--space-3); }
+.swatch { display: block; height: 56px; border-radius: var(--radius-sm); border: 1px solid var(--color-border-default); margin-bottom: var(--space-2); }
+.name { font-weight: 700; }
+.samples { list-style: none; padding: 0; display: grid; gap: var(--space-3); }
+.samples li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.bar { display: inline-block; height: 16px; background: var(--color-brand-primary); }
+.box { display: inline-block; width: 64px; height: 40px; background: var(--color-surface-raised); border: 1px solid var(--color-border-strong); }
+.text-sample { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); display: inline-block; }
+.ui-sample { display: inline-block; padding: var(--space-2) var(--space-4); border: 3px solid; border-radius: var(--radius-sm); }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: var(--space-2); border-bottom: 1px solid var(--color-border-default); vertical-align: top; }
+caption { text-align: left; padding-bottom: var(--space-2); color: var(--color-text-secondary); }
+</style>
+</head>
+<body>
+<main>
+<h1>Design tokens</h1>
+<p class="lead">The colors and styles the mockups use, generated from <code>design/tokens.json</code> (sha256 <code>78c30e80d508</code>). To change one, edit its value in that file; the name stays the same.</p>
+<p class="summary ok" role="status">All 24 contrast pairs meet WCAG 2.1 AA.</p>
+<section aria-labelledby="colors">
+<h2 id="colors">Colors</h2>
+<h3>color.brand</h3>
+<ul class="swatches">
+<li><span class="swatch" style="background: var(--color-brand-primary)" aria-hidden="true"></span>
+<span class="name">color.brand.primary</span>
+<code>--color-brand-primary</code>
+<span class="value">#0b5cad</span>
+<span class="desc">Main brand color: primary buttons, links, selected items.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-brand-primary-hover)" aria-hidden="true"></span>
+<span class="name">color.brand.primary-hover</span>
+<code>--color-brand-primary-hover</code>
+<span class="value">#094a8c</span>
+<span class="desc">Primary buttons and links on hover or press.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-brand-on-primary)" aria-hidden="true"></span>
+<span class="name">color.brand.on-primary</span>
+<code>--color-brand-on-primary</code>
+<span class="value">#ffffff</span>
+<span class="desc">Text and icons on the primary color.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-brand-secondary)" aria-hidden="true"></span>
+<span class="name">color.brand.secondary</span>
+<code>--color-brand-secondary</code>
+<span class="value">#6639ba</span>
+<span class="desc">Accent for secondary actions and highlights.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-brand-on-secondary)" aria-hidden="true"></span>
+<span class="name">color.brand.on-secondary</span>
+<code>--color-brand-on-secondary</code>
+<span class="value">#ffffff</span>
+<span class="desc">Text and icons on the secondary color.</span>
+</li>
+</ul>
+<h3>color.surface</h3>
+<ul class="swatches">
+<li><span class="swatch" style="background: var(--color-surface-base)" aria-hidden="true"></span>
+<span class="name">color.surface.base</span>
+<code>--color-surface-base</code>
+<span class="value">#ffffff</span>
+<span class="desc">Page background.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-surface-raised)" aria-hidden="true"></span>
+<span class="name">color.surface.raised</span>
+<code>--color-surface-raised</code>
+<span class="value">#f6f8fa</span>
+<span class="desc">Cards, panels and table headers.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-surface-sunken)" aria-hidden="true"></span>
+<span class="name">color.surface.sunken</span>
+<code>--color-surface-sunken</code>
+<span class="value">#eef1f4</span>
+<span class="desc">Inputs, code blocks and wells.</span>
+</li>
+</ul>
+<h3>color.text</h3>
+<ul class="swatches">
+<li><span class="swatch" style="background: var(--color-text-primary)" aria-hidden="true"></span>
+<span class="name">color.text.primary</span>
+<code>--color-text-primary</code>
+<span class="value">#1b1f24</span>
+<span class="desc">Body text and headings.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-text-secondary)" aria-hidden="true"></span>
+<span class="name">color.text.secondary</span>
+<code>--color-text-secondary</code>
+<span class="value">#4a5361</span>
+<span class="desc">Supporting text, labels and table captions.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-text-muted)" aria-hidden="true"></span>
+<span class="name">color.text.muted</span>
+<code>--color-text-muted</code>
+<span class="value">#5f6b7a</span>
+<span class="desc">Hints and placeholder-style text (still AA on the page background).</span>
+</li>
+<li><span class="swatch" style="background: var(--color-text-inverse)" aria-hidden="true"></span>
+<span class="name">color.text.inverse</span>
+<code>--color-text-inverse</code>
+<span class="value">#ffffff</span>
+<span class="desc">Text on dark backgrounds.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-text-link)" aria-hidden="true"></span>
+<span class="name">color.text.link</span>
+<code>--color-text-link</code>
+<span class="value">#0b5cad (follows color.brand.primary)</span>
+<span class="desc">Links: follows the brand color.</span>
+</li>
+</ul>
+<h3>color.border</h3>
+<ul class="swatches">
+<li><span class="swatch" style="background: var(--color-border-default)" aria-hidden="true"></span>
+<span class="name">color.border.default</span>
+<code>--color-border-default</code>
+<span class="value">#c9d1d9</span>
+<span class="desc">Dividers and card outlines (decorative).</span>
+</li>
+<li><span class="swatch" style="background: var(--color-border-strong)" aria-hidden="true"></span>
+<span class="name">color.border.strong</span>
+<code>--color-border-strong</code>
+<span class="value">#8c959f</span>
+<span class="desc">Input and control borders (must stay 3:1 on the page).</span>
+</li>
+<li><span class="swatch" style="background: var(--color-border-focus)" aria-hidden="true"></span>
+<span class="name">color.border.focus</span>
+<code>--color-border-focus</code>
+<span class="value">#0b5cad (follows color.brand.primary)</span>
+<span class="desc">Keyboard focus ring.</span>
+</li>
+</ul>
+<h3>color.status</h3>
+<ul class="swatches">
+<li><span class="swatch" style="background: var(--color-status-success)" aria-hidden="true"></span>
+<span class="name">color.status.success</span>
+<code>--color-status-success</code>
+<span class="value">#1a7f37</span>
+<span class="desc">Success text, icons and badges.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-on-success)" aria-hidden="true"></span>
+<span class="name">color.status.on-success</span>
+<code>--color-status-on-success</code>
+<span class="value">#ffffff</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-success-surface)" aria-hidden="true"></span>
+<span class="name">color.status.success-surface</span>
+<code>--color-status-success-surface</code>
+<span class="value">#dafbe1</span>
+<span class="desc">Success message background.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-warning)" aria-hidden="true"></span>
+<span class="name">color.status.warning</span>
+<code>--color-status-warning</code>
+<span class="value">#9a6700</span>
+<span class="desc">Warning text, icons and badges.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-on-warning)" aria-hidden="true"></span>
+<span class="name">color.status.on-warning</span>
+<code>--color-status-on-warning</code>
+<span class="value">#ffffff</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-warning-surface)" aria-hidden="true"></span>
+<span class="name">color.status.warning-surface</span>
+<code>--color-status-warning-surface</code>
+<span class="value">#fff8c5</span>
+<span class="desc">Warning message background.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-danger)" aria-hidden="true"></span>
+<span class="name">color.status.danger</span>
+<code>--color-status-danger</code>
+<span class="value">#cf222e</span>
+<span class="desc">Errors, validation messages and destructive actions.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-on-danger)" aria-hidden="true"></span>
+<span class="name">color.status.on-danger</span>
+<code>--color-status-on-danger</code>
+<span class="value">#ffffff</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-danger-surface)" aria-hidden="true"></span>
+<span class="name">color.status.danger-surface</span>
+<code>--color-status-danger-surface</code>
+<span class="value">#ffebe9</span>
+<span class="desc">Error message background.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-info)" aria-hidden="true"></span>
+<span class="name">color.status.info</span>
+<code>--color-status-info</code>
+<span class="value">#0969da</span>
+<span class="desc">Information text, icons and badges.</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-on-info)" aria-hidden="true"></span>
+<span class="name">color.status.on-info</span>
+<code>--color-status-on-info</code>
+<span class="value">#ffffff</span>
+</li>
+<li><span class="swatch" style="background: var(--color-status-info-surface)" aria-hidden="true"></span>
+<span class="name">color.status.info-surface</span>
+<code>--color-status-info-surface</code>
+<span class="value">#ddf4ff</span>
+<span class="desc">Information message background.</span>
+</li>
+</ul>
+</section>
+<section aria-labelledby="contrast">
+<h2 id="contrast">Contrast (WCAG 2.1 AA)</h2>
+<div class="table-wrap"><table>
+<caption>Each foreground color on its background, with the ratio WCAG 2.1 AA asks for</caption>
+<thead><tr><th scope="col">Sample</th><th scope="col">Foreground</th><th scope="col">Background</th><th scope="col">Use</th><th scope="col">Ratio</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><td><span class="text-sample" style="color: var(--color-text-primary); background: var(--color-surface-base)">Sample text</span></td><td>color.text.primary<br><code>#1b1f24</code></td><td>color.surface.base<br><code>#ffffff</code></td><td>body text</td><td>16.56:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-primary); background: var(--color-surface-raised)">Sample text</span></td><td>color.text.primary<br><code>#1b1f24</code></td><td>color.surface.raised<br><code>#f6f8fa</code></td><td>body text</td><td>15.56:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-primary); background: var(--color-surface-sunken)">Sample text</span></td><td>color.text.primary<br><code>#1b1f24</code></td><td>color.surface.sunken<br><code>#eef1f4</code></td><td>body text</td><td>14.61:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-secondary); background: var(--color-surface-base)">Sample text</span></td><td>color.text.secondary<br><code>#4a5361</code></td><td>color.surface.base<br><code>#ffffff</code></td><td>body text</td><td>7.77:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-secondary); background: var(--color-surface-sunken)">Sample text</span></td><td>color.text.secondary<br><code>#4a5361</code></td><td>color.surface.sunken<br><code>#eef1f4</code></td><td>body text</td><td>6.86:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-muted); background: var(--color-surface-base)">Sample text</span></td><td>color.text.muted<br><code>#5f6b7a</code></td><td>color.surface.base<br><code>#ffffff</code></td><td>body text</td><td>5.43:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-link); background: var(--color-surface-base)">Sample text</span></td><td>color.text.link<br><code>#0b5cad</code></td><td>color.surface.base<br><code>#ffffff</code></td><td>body text</td><td>6.67:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-link); background: var(--color-surface-raised)">Sample text</span></td><td>color.text.link<br><code>#0b5cad</code></td><td>color.surface.raised<br><code>#f6f8fa</code></td><td>body text</td><td>6.27:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-inverse); background: var(--color-text-primary)">Sample text</span></td><td>color.text.inverse<br><code>#ffffff</code></td><td>color.text.primary<br><code>#1b1f24</code></td><td>body text</td><td>16.56:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-brand-on-primary); background: var(--color-brand-primary)">Sample text</span></td><td>color.brand.on-primary<br><code>#ffffff</code></td><td>color.brand.primary<br><code>#0b5cad</code></td><td>body text</td><td>6.67:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-brand-on-primary); background: var(--color-brand-primary-hover)">Sample text</span></td><td>color.brand.on-primary<br><code>#ffffff</code></td><td>color.brand.primary-hover<br><code>#094a8c</code></td><td>body text</td><td>8.86:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-brand-on-secondary); background: var(--color-brand-secondary)">Sample text</span></td><td>color.brand.on-secondary<br><code>#ffffff</code></td><td>color.brand.secondary<br><code>#6639ba</code></td><td>body text</td><td>7.34:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-status-on-success); background: var(--color-status-success)">Sample text</span></td><td>color.status.on-success<br><code>#ffffff</code></td><td>color.status.success<br><code>#1a7f37</code></td><td>body text</td><td>5.08:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-status-on-warning); background: var(--color-status-warning)">Sample text</span></td><td>color.status.on-warning<br><code>#ffffff</code></td><td>color.status.warning<br><code>#9a6700</code></td><td>body text</td><td>4.87:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-status-on-danger); background: var(--color-status-danger)">Sample text</span></td><td>color.status.on-danger<br><code>#ffffff</code></td><td>color.status.danger<br><code>#cf222e</code></td><td>body text</td><td>5.36:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-status-on-info); background: var(--color-status-info)">Sample text</span></td><td>color.status.on-info<br><code>#ffffff</code></td><td>color.status.info<br><code>#0969da</code></td><td>body text</td><td>5.19:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-status-danger); background: var(--color-surface-base)">Sample text</span></td><td>color.status.danger<br><code>#cf222e</code></td><td>color.surface.base<br><code>#ffffff</code></td><td>body text</td><td>5.36:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-status-success); background: var(--color-surface-base)">Sample text</span></td><td>color.status.success<br><code>#1a7f37</code></td><td>color.surface.base<br><code>#ffffff</code></td><td>body text</td><td>5.08:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-primary); background: var(--color-status-success-surface)">Sample text</span></td><td>color.text.primary<br><code>#1b1f24</code></td><td>color.status.success-surface<br><code>#dafbe1</code></td><td>body text</td><td>14.88:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-primary); background: var(--color-status-warning-surface)">Sample text</span></td><td>color.text.primary<br><code>#1b1f24</code></td><td>color.status.warning-surface<br><code>#fff8c5</code></td><td>body text</td><td>15.37:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-primary); background: var(--color-status-danger-surface)">Sample text</span></td><td>color.text.primary<br><code>#1b1f24</code></td><td>color.status.danger-surface<br><code>#ffebe9</code></td><td>body text</td><td>14.44:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="text-sample" style="color: var(--color-text-primary); background: var(--color-status-info-surface)">Sample text</span></td><td>color.text.primary<br><code>#1b1f24</code></td><td>color.status.info-surface<br><code>#ddf4ff</code></td><td>body text</td><td>14.56:1 (needs 4.5:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="ui-sample" style="background: var(--color-surface-base); border-color: var(--color-border-strong)">Aa</span></td><td>color.border.strong<br><code>#8c959f</code></td><td>color.surface.base<br><code>#ffffff</code></td><td>UI part</td><td>3.04:1 (needs 3:1)</td><td class="ok">Pass</td></tr>
+<tr><td><span class="ui-sample" style="background: var(--color-surface-base); border-color: var(--color-border-focus)">Aa</span></td><td>color.border.focus<br><code>#0b5cad</code></td><td>color.surface.base<br><code>#ffffff</code></td><td>UI part</td><td>6.67:1 (needs 3:1)</td><td class="ok">Pass</td></tr>
+</tbody></table></div>
+</section>
+<section aria-labelledby="type">
+<h2 id="type">Typography</h2>
+<ul class="samples">
+<li><span class="type-sample" style="font-family: var(--font-family-sans)">The quick brown fox jumps over the lazy dog 0123456789</span><span class="name">font.family.sans</span> <code>--font-family-sans</code> <span class="value">&quot;Segoe UI&quot;, Roboto, &quot;Helvetica Neue&quot;, Arial, sans-serif</span> <span class="desc">All interface text.</span></li>
+<li><span class="type-sample" style="font-family: var(--font-family-mono)">The quick brown fox jumps over the lazy dog 0123456789</span><span class="name">font.family.mono</span> <code>--font-family-mono</code> <span class="value">&quot;Cascadia Mono&quot;, Consolas, Menlo, monospace</span> <span class="desc">Codes, ids and numbers that must line up.</span></li>
+<li><span class="type-sample" style="font-size: var(--font-size-xs)">Sales orders</span><span class="name">font.size.xs</span> <code>--font-size-xs</code> <span class="value">0.75rem</span></li>
+<li><span class="type-sample" style="font-size: var(--font-size-sm)">Sales orders</span><span class="name">font.size.sm</span> <code>--font-size-sm</code> <span class="value">0.875rem</span></li>
+<li><span class="type-sample" style="font-size: var(--font-size-md)">Sales orders</span><span class="name">font.size.md</span> <code>--font-size-md</code> <span class="value">1rem</span> <span class="desc">Body text.</span></li>
+<li><span class="type-sample" style="font-size: var(--font-size-lg)">Sales orders</span><span class="name">font.size.lg</span> <code>--font-size-lg</code> <span class="value">1.25rem</span></li>
+<li><span class="type-sample" style="font-size: var(--font-size-xl)">Sales orders</span><span class="name">font.size.xl</span> <code>--font-size-xl</code> <span class="value">1.5rem</span> <span class="desc">Page section headings.</span></li>
+<li><span class="type-sample" style="font-size: var(--font-size-xxl)">Sales orders</span><span class="name">font.size.xxl</span> <code>--font-size-xxl</code> <span class="value">2rem</span> <span class="desc">Page title.</span></li>
+<li><span class="type-sample" style="font-weight: var(--font-weight-regular)">Sales orders</span><span class="name">font.weight.regular</span> <code>--font-weight-regular</code> <span class="value">400</span></li>
+<li><span class="type-sample" style="font-weight: var(--font-weight-medium)">Sales orders</span><span class="name">font.weight.medium</span> <code>--font-weight-medium</code> <span class="value">500</span></li>
+<li><span class="type-sample" style="font-weight: var(--font-weight-bold)">Sales orders</span><span class="name">font.weight.bold</span> <code>--font-weight-bold</code> <span class="value">700</span></li>
+</ul>
+</section>
+<section aria-labelledby="space">
+<h2 id="space">Spacing</h2>
+<ul class="samples">
+<li><span class="bar" style="width: var(--space-1)"></span><span class="name">space.1</span> <code>--space-1</code> <span class="value">0.25rem</span></li>
+<li><span class="bar" style="width: var(--space-2)"></span><span class="name">space.2</span> <code>--space-2</code> <span class="value">0.5rem</span></li>
+<li><span class="bar" style="width: var(--space-3)"></span><span class="name">space.3</span> <code>--space-3</code> <span class="value">0.75rem</span></li>
+<li><span class="bar" style="width: var(--space-4)"></span><span class="name">space.4</span> <code>--space-4</code> <span class="value">1rem</span></li>
+<li><span class="bar" style="width: var(--space-6)"></span><span class="name">space.6</span> <code>--space-6</code> <span class="value">1.5rem</span></li>
+<li><span class="bar" style="width: var(--space-8)"></span><span class="name">space.8</span> <code>--space-8</code> <span class="value">2rem</span></li>
+<li><span class="bar" style="width: var(--space-12)"></span><span class="name">space.12</span> <code>--space-12</code> <span class="value">3rem</span></li>
+</ul>
+</section>
+<section aria-labelledby="radius">
+<h2 id="radius">Corner radius</h2>
+<ul class="samples">
+<li><span class="box" style="border-radius: var(--radius-sm)"></span><span class="name">radius.sm</span> <code>--radius-sm</code> <span class="value">4px</span></li>
+<li><span class="box" style="border-radius: var(--radius-md)"></span><span class="name">radius.md</span> <code>--radius-md</code> <span class="value">8px</span></li>
+<li><span class="box" style="border-radius: var(--radius-lg)"></span><span class="name">radius.lg</span> <code>--radius-lg</code> <span class="value">12px</span></li>
+<li><span class="box" style="border-radius: var(--radius-pill)"></span><span class="name">radius.pill</span> <code>--radius-pill</code> <span class="value">999px</span></li>
+</ul>
+</section>
+<section aria-labelledby="shadow">
+<h2 id="shadow">Shadows</h2>
+<ul class="samples">
+<li><span class="box" style="box-shadow: var(--shadow-sm)"></span><span class="name">shadow.sm</span> <code>--shadow-sm</code> <span class="value">0 1px 2px #1b1f241f</span></li>
+<li><span class="box" style="box-shadow: var(--shadow-md)"></span><span class="name">shadow.md</span> <code>--shadow-md</code> <span class="value">0 4px 12px #1b1f2426</span></li>
+</ul>
+</section>
+<section aria-labelledby="other">
+<h2 id="other">Other tokens</h2>
+<ul class="samples">
+<li><span class="name">border-width.thin</span> <code>--border-width-thin</code> <span class="value">1px</span></li>
+<li><span class="name">border-width.focus</span> <code>--border-width-focus</code> <span class="value">3px</span> <span class="desc">Width of the keyboard focus ring.</span></li>
+<li><span class="name">size.touch-target</span> <code>--size-touch-target</code> <span class="value">44px</span> <span class="desc">Smallest tap target on touch screens.</span></li>
+<li><span class="name">size.content-max</span> <code>--size-content-max</code> <span class="value">1200px</span> <span class="desc">Widest the main content gets on large screens.</span></li>
+<li><span class="name">motion.fast</span> <code>--motion-fast</code> <span class="value">150ms</span></li>
+<li><span class="name">motion.normal</span> <code>--motion-normal</code> <span class="value">250ms</span></li>
+</ul>
+</section>
+</main>
+</body>
+</html>

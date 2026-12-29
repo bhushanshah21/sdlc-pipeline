@@ -41,15 +41,22 @@ public static class ScreenshotEndpoints
         return endpoints;
     }
 
+    private static readonly string[] Png = [".png"];
+
     /// <summary>Resolves <paramref name="relativePath"/> inside <paramref name="runDirectory"/>, or returns false.</summary>
-    public static bool TryResolve(string runDirectory, string? relativePath, out string fullPath)
+    public static bool TryResolve(string runDirectory, string? relativePath, out string fullPath) =>
+        TryResolve(runDirectory, relativePath, Png, out fullPath);
+
+    /// <summary>As <see cref="TryResolve(string, string?, out string)"/>, for files with one of <paramref name="extensions"/>.</summary>
+    public static bool TryResolve(string runDirectory, string? relativePath, IReadOnlyCollection<string> extensions, out string fullPath)
     {
+        ArgumentNullException.ThrowIfNull(extensions);
         fullPath = "";
         if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Length > 260
             || relativePath.Contains('\\', StringComparison.Ordinal) || relativePath.Contains(':', StringComparison.Ordinal)
             || relativePath.Contains('\0', StringComparison.Ordinal) || Path.IsPathRooted(relativePath)
             || relativePath.Split('/').Any(segment => segment is ".." or "." || segment.Length == 0)
-            || !string.Equals(Path.GetExtension(relativePath), ".png", StringComparison.OrdinalIgnoreCase))
+            || !extensions.Contains(Path.GetExtension(relativePath), StringComparer.OrdinalIgnoreCase))
         {
             return false;
         }

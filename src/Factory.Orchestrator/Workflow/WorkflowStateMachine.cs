@@ -16,7 +16,9 @@ public static class WorkflowStateMachine
     {
         [WorkflowStage.Intake] = [WorkflowStage.Planning, WorkflowStage.Failed],
         [WorkflowStage.Planning] = [WorkflowStage.AwaitingPlanApproval, WorkflowStage.Failed],
-        [WorkflowStage.AwaitingPlanApproval] = [WorkflowStage.Developing, WorkflowStage.Planning, WorkflowStage.Failed],
+        [WorkflowStage.AwaitingPlanApproval] = [WorkflowStage.Developing, WorkflowStage.Designing, WorkflowStage.Planning, WorkflowStage.Failed],
+        [WorkflowStage.Designing] = [WorkflowStage.AwaitingDesignApproval, WorkflowStage.Designing, WorkflowStage.Failed],
+        [WorkflowStage.AwaitingDesignApproval] = [WorkflowStage.Developing, WorkflowStage.Designing, WorkflowStage.Failed],
         [WorkflowStage.Developing] = [WorkflowStage.QaTesting, WorkflowStage.Developing, WorkflowStage.Failed],
         [WorkflowStage.QaTesting] = [WorkflowStage.ParallelReview, WorkflowStage.Developing, WorkflowStage.Failed],
         [WorkflowStage.ParallelReview] = [WorkflowStage.AwaitingPrApproval, WorkflowStage.Developing, WorkflowStage.Failed],
@@ -41,8 +43,25 @@ public static class WorkflowStateMachine
 
     public static WorkflowStage AfterPlanning() => WorkflowStage.AwaitingPlanApproval;
 
-    public static WorkflowStage OnPlanDecision(bool approved) =>
-        approved ? WorkflowStage.Developing : WorkflowStage.Planning;
+    /// <param name="designRequired">True for UI work (see <see cref="Design.DesignDecision"/>): an approved plan goes to Designing first.</param>
+    public static WorkflowStage OnPlanDecision(bool approved, bool designRequired = false) =>
+        !approved ? WorkflowStage.Planning
+        : designRequired ? WorkflowStage.Designing
+        : WorkflowStage.Developing;
+
+    /// <summary>
+    /// Design retry loop: mockups that break the token rules go back to the designer until
+    /// <see cref="WorkflowLimits.MaxDesignAttempts"/> attempts, then the run fails at Designing.
+    /// </summary>
+    /// <param name="designAttempts">Designer attempts in this revision, including the one that just finished.</param>
+    public static WorkflowStage AfterDesign(bool mockupsFollowTheRules, int designAttempts) =>
+        mockupsFollowTheRules ? WorkflowStage.AwaitingDesignApproval
+        : designAttempts < WorkflowLimits.MaxDesignAttempts ? WorkflowStage.Designing
+        : WorkflowStage.Failed;
+
+    /// <summary>Approved mockups go to development; rejected ones go back to the designer with the feedback (a new revision).</summary>
+    public static WorkflowStage OnDesignDecision(bool approved) =>
+        approved ? WorkflowStage.Developing : WorkflowStage.Designing;
 
     /// <param name="devAttempts">Developer attempts so far, including the one that just finished.</param>
     public static WorkflowStage AfterDevelopment(DevStatus status, int devAttempts) => status switch
@@ -95,6 +114,8 @@ public static class WorkflowStateMachine
         WorkflowStage.Intake => [],
         WorkflowStage.Planning => [ArtifactKind.Intake],
         WorkflowStage.AwaitingPlanApproval => [ArtifactKind.Intake, ArtifactKind.Plan],
+        WorkflowStage.Designing => [ArtifactKind.Intake, ArtifactKind.Plan],
+        WorkflowStage.AwaitingDesignApproval => [ArtifactKind.Intake, ArtifactKind.Plan, ArtifactKind.Design],
         WorkflowStage.Developing => [ArtifactKind.Intake, ArtifactKind.Plan],
         WorkflowStage.QaTesting => [ArtifactKind.Intake, ArtifactKind.Plan, ArtifactKind.DevResult],
         WorkflowStage.ParallelReview => [ArtifactKind.Intake, ArtifactKind.Plan, ArtifactKind.DevResult, ArtifactKind.QaReport],

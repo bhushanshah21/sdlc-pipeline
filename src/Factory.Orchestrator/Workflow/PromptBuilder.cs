@@ -2,6 +2,7 @@ using System.Text;
 using Factory.Contracts.Artifacts;
 using Factory.Contracts.Intake;
 using Factory.Orchestrator.Configuration;
+using Factory.Orchestrator.Design;
 using Factory.Contracts.Workflow;
 using Factory.Orchestrator.Persistence;
 
@@ -59,6 +60,52 @@ public static class PromptBuilder
         return sb.ToString();
     }
 
+    /// <summary>
+    /// The Designer Agent's prompt: where to write the mockups, every token it may use (name, CSS variable, value),
+    /// the contrast results, the approved plan, and any rejection feedback or mockup violations.
+    /// </summary>
+    public static string Design(WorkflowRun run, FactoryPaths paths, DesignPromptContext design)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(design);
+        var sb = Header(run, "designer", ArtifactKind.Design);
+        sb.AppendLine($"Design revision: {design.Revision} (attempt {run.DesignAttempts} of {WorkflowLimits.MaxDesignAttempts})");
+        sb.AppendLine($"Mockup folder (absolute; write every file here): {design.AbsoluteDirectory}");
+        sb.AppendLine($"Write each screen to {design.AbsoluteDirectory}{Path.DirectorySeparatorChar}{DesignWorkspace.ScreensFolder}{Path.DirectorySeparatorChar}<screen-id>.html " +
+                      "and link ../tokens.css first. Shared CSS goes in mockup.css in the folder (link it as ../mockup.css).");
+        sb.AppendLine($"Values to report: revision = {design.Revision}, directory = \"{design.RelativeDirectory}\", tokensSha256 = \"{design.Tokens.Sha256}\".");
+        sb.AppendLine($"Design tokens: from {design.TokensSource}. tokens.css and styles.html are already in the folder and are generated: do not edit them.");
+        sb.AppendLine(paths.IsProjectRepository
+            ? "Repository to look at for the existing layout and components: the project repository root (your working directory). Do not change it."
+            : $"Workspace to look at for the existing layout: {paths.Relative(paths.WorkspaceDirectory)}/ (do not change it).");
+        sb.AppendLine();
+        sb.AppendLine("The only tokens you may use (name -> CSS variable = value). Colors and font families must come from these, through var(--…):");
+        var lines = design.Tokens.Tokens.Select(t => $"- {t.Name} -> {t.CssVariable} = {design.Tokens.Resolve(t.Name)}{(string.IsNullOrWhiteSpace(t.Description) ? "" : $" ({t.Description})")}").ToList();
+        Fence(sb, "text", string.Join(Environment.NewLine, lines.Take(400)) + (lines.Count > 400 ? $"{Environment.NewLine}… and {lines.Count - 400} more in tokens.css" : ""));
+        if (design.Contrast.Count > 0)
+        {
+            sb.AppendLine("Contrast pairs (WCAG 2.1 AA). Put text only on backgrounds it passes on; never use a failing pair for text:");
+            Fence(sb, "text", string.Join(Environment.NewLine, design.Contrast.Select(c =>
+                $"- {c.Check.Foreground} on {c.Check.Background}: {c.RatioText}, needs {c.RequiredText} for {DesignTokenParser.Describe(c.Check.Use)} -> {(c.Passes ? "pass" : "FAIL")}")));
+        }
+
+        sb.AppendLine("01_intake.json:");
+        Fence(sb, "json", run.IntakeJson);
+        sb.AppendLine("Approved 02_plan.json:");
+        Fence(sb, "json", run.PlanJson);
+        if (run.DesignRevisions > 0 && run.DesignJson is not null && run.DesignAttempts == 1)
+        {
+            sb.AppendLine("The previous 02_design.json (a reviewer rejected it):");
+            Fence(sb, "json", run.DesignJson);
+        }
+
+        AppendFeedback(sb, run, run.DesignAttempts > 1
+            ? "Your previous attempt broke the mockup rules. Fix these and return the full 02_design.json again:"
+            : "A reviewer rejected the previous mockups. Address every point of this feedback in the new revision:");
+        return sb.ToString();
+    }
+
     /// <summary>The Memory Curator's prompt: every artifact of the run plus each human decision, as data.</summary>
     public static string Curator(WorkflowRun run, MemoryCuration curation, IReadOnlyList<string> humanDecisions, FactoryPaths paths)
     {
@@ -110,6 +157,9 @@ public static class PromptBuilder
         sb.AppendLine();
         sb.AppendLine("Approved 02_plan.json:");
         Fence(sb, "json", run.PlanJson);
+        AppendApprovedDesign(sb, run, paths,
+            "Build the screens to match these approved mockups: same layout, states, fields and order. Bring the project's design/tokens.css " +
+            "into the app and style with its var(--…) variables; do not hard-code colors or fonts. Open the mockups in the folder above to compare.");
 
         var isRework = run.DevAttempts > 1 || run.ReviewCycles > 0;
         if (isRework && run.ReworkJson is not null)
@@ -158,6 +208,9 @@ public static class PromptBuilder
         Fence(sb, "json", run.PlanJson);
         sb.AppendLine("03_dev_result.json:");
         Fence(sb, "json", run.DevResultJson);
+        AppendApprovedDesign(sb, run, paths,
+            "Compare each finished screen with its approved mockup and its design screenshots (listed in 02_design_check.json in the run folder). " +
+            "A missing state, field or section, or a literal color where a token belongs, is a failure to report in failures.");
         return sb.ToString();
     }
 
@@ -197,6 +250,13 @@ public static class PromptBuilder
         Fence(sb, "json", run.DevResultJson);
         sb.AppendLine("04_qa_report.json:");
         Fence(sb, "json", run.QaReportJson);
+        if (category == ReviewCategory.UiUx)
+        {
+            AppendApprovedDesign(sb, run, paths,
+                "Check the change against the approved mockups and the project's design tokens: matching layout and states, no hard-coded colors or fonts, " +
+                "and only token pairs that pass contrast.");
+        }
+
         if (run.ReworkJson is not null)
         {
             sb.AppendLine("rework_instructions.json (earlier findings; check whether each Critical item is now fixed):");
@@ -226,6 +286,31 @@ public static class PromptBuilder
         }
 
         return routes.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>The approved 02_design.json and where its mockups are, for runs that went through Designing.</summary>
+    private static void AppendApprovedDesign(StringBuilder sb, WorkflowRun run, FactoryPaths paths, string guidance)
+    {
+        if (string.IsNullOrWhiteSpace(run.DesignJson))
+        {
+            return;
+        }
+
+        string? directory = null;
+        try
+        {
+            directory = FactoryJson.Deserialize<DesignArtifact>(run.DesignJson).Directory;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Shown without the folder.
+        }
+
+        sb.AppendLine(directory is null
+            ? "Approved 02_design.json:"
+            : $"Approved 02_design.json (mockups in {Path.GetFullPath(Path.Combine(paths.RunDirectory(run.Id), directory))}):");
+        sb.AppendLine(guidance);
+        Fence(sb, "json", run.DesignJson);
     }
 
     private static void AppendBuildCommands(StringBuilder sb, IReadOnlyList<string>? commands)
@@ -289,3 +374,7 @@ public static class PromptBuilder
         sb.AppendLine();
     }
 }
+
+/// <summary>What the designer prompt needs about the current design revision.</summary>
+public sealed record DesignPromptContext(int Revision, string RelativeDirectory, string AbsoluteDirectory, string TokensSource, DesignTokenSet Tokens,
+    IReadOnlyList<ContrastResult> Contrast);

@@ -15,13 +15,19 @@ public enum WorkflowStage
     AwaitingPrApproval = 6,
     Completed = 7,
     Failed = 8,
+
+    /// <summary>The Designer Agent turns the approved plan into HTML mockups (UI work only). Added after Failed: values never move.</summary>
+    Designing = 9,
+
+    /// <summary>A human approves the mockups, or rejects them with feedback, before any code is written.</summary>
+    AwaitingDesignApproval = 10,
 }
 
 public static class WorkflowStageExtensions
 {
     /// <summary>Stages where a human must approve or reject before the run can continue.</summary>
     public static bool IsApprovalGate(this WorkflowStage stage) =>
-        stage is WorkflowStage.AwaitingPlanApproval or WorkflowStage.AwaitingPrApproval;
+        stage is WorkflowStage.AwaitingPlanApproval or WorkflowStage.AwaitingDesignApproval or WorkflowStage.AwaitingPrApproval;
 
     /// <summary>Stages that end a run.</summary>
     public static bool IsTerminal(this WorkflowStage stage) =>
@@ -29,7 +35,7 @@ public static class WorkflowStageExtensions
 
     /// <summary>Stages that are executed by one or more agents.</summary>
     public static bool IsAgentStage(this WorkflowStage stage) =>
-        stage is WorkflowStage.Intake or WorkflowStage.Planning or WorkflowStage.Developing
+        stage is WorkflowStage.Intake or WorkflowStage.Planning or WorkflowStage.Designing or WorkflowStage.Developing
             or WorkflowStage.QaTesting or WorkflowStage.ParallelReview;
 
     /// <summary>Human-friendly label for dashboards and logs.</summary>
@@ -38,6 +44,8 @@ public static class WorkflowStageExtensions
         WorkflowStage.Intake => "Intake",
         WorkflowStage.Planning => "Planning",
         WorkflowStage.AwaitingPlanApproval => "Awaiting Plan Approval",
+        WorkflowStage.Designing => "Designing",
+        WorkflowStage.AwaitingDesignApproval => "Awaiting Design Approval",
         WorkflowStage.Developing => "Developing",
         WorkflowStage.QaTesting => "QA Testing",
         WorkflowStage.ParallelReview => "Parallel Review",
@@ -47,12 +55,14 @@ public static class WorkflowStageExtensions
         _ => stage.ToString(),
     };
 
-    /// <summary>The ordered "happy path" shown on the Kanban board.</summary>
+    /// <summary>The ordered "happy path" shown on the Kanban board. Designing and its gate only apply to UI work.</summary>
     public static IReadOnlyList<WorkflowStage> PipelineOrder { get; } =
     [
         WorkflowStage.Intake,
         WorkflowStage.Planning,
         WorkflowStage.AwaitingPlanApproval,
+        WorkflowStage.Designing,
+        WorkflowStage.AwaitingDesignApproval,
         WorkflowStage.Developing,
         WorkflowStage.QaTesting,
         WorkflowStage.ParallelReview,

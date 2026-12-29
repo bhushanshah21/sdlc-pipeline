@@ -1,10 +1,11 @@
 ---
-version: 1.0.0
+version: 1.1.0
 paths:
   - "**/*.razor"
   - "**/*.razor.cs"
   - "**/*.razor.css"
   - "**/wwwroot/**/*.css"
+  - "design/**"
 ---
 
 # Blazor + MudBlazor rules
@@ -38,3 +39,18 @@ paths:
 - Status changes that appear without navigation use `role="alert"` or `aria-live="polite"`.
 - Respect `prefers-reduced-motion`; no auto-playing animation longer than 5 seconds.
 - Tables have an `aria-label` or caption; data cells are not used for layout.
+
+## Design tokens (colors and styles)
+
+- `design/tokens.json` is the only source of colors, fonts, font sizes, spacing, radii and shadows. The factory
+  generates `design/tokens.css` from it: one CSS variable per token (`color.brand.primary` -> `--color-brand-primary`).
+  Never edit `tokens.css` or `styles.html` by hand; change `tokens.json` and regenerate.
+- Bring `design/tokens.css` into the app once (copy it to `wwwroot/css/tokens.css` in the build, or link it) and
+  style with `var(--…)`: `background: var(--color-surface-raised); padding: var(--space-4);`.
+- For MudBlazor, build the `MudTheme` palette from the same token values (Primary = `color.brand.primary`,
+  Secondary = `color.brand.secondary`, Background = `color.surface.base`, Surface = `color.surface.raised`,
+  TextPrimary = `color.text.primary`, TextSecondary = `color.text.secondary`, Success/Warning/Error/Info =
+  `color.status.*`, Typography font family = `font.family.sans`) so components and custom CSS agree.
+- No hex, `rgb()`, `hsl()` or named colors in `.razor`, `.razor.css` or `wwwroot` CSS when a token covers it.
+  If the design needs a new color, add a token to `tokens.json` (with a `$contrast` pair when text sits on it).
+- For UI work the run has approved HTML mockups: match their layout, states and fields.

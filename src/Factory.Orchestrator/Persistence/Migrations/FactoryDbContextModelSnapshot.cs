@@ -201,6 +201,18 @@ namespace Factory.Orchestrator.Persistence.Migrations
                     b.Property<DateTime>("CreatedUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("DesignAttempts")
+                        .HasColumnType("int");
+
+                    b.Property<string>("DesignCheckJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("DesignJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("DesignRevisions")
+                        .HasColumnType("int");
+
                     b.Property<int>("DevAttempts")
                         .HasColumnType("int");
 

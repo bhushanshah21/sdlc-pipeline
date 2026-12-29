@@ -1,4 +1,4 @@
-<!-- factory-template: claude-md, version: 1.1.0 -->
+<!-- factory-template: claude-md, version: 1.2.0 -->
 # Project rules for the Enterprise Software Factory agents
 
 This repository is built with the Enterprise Software Factory, a Human-in-the-Loop (HITL) agent pipeline. The factory
@@ -20,10 +20,16 @@ Project-specific notes (stack, solution file, build commands) live in `PROJECT.m
   `data-access.md` (every engine) plus one file per engine this project uses: `sqlserver.md` and/or `postgres.md`.
   The factory installs only the engine files that match the project's database, so the rules present here are the
   ones that apply.
+- `design/tokens.json` – the project's design tokens: every color, font, size, spacing, radius and shadow the UI may
+  use, with the WCAG AA contrast pairs to check. Owned by the project (the factory seeds a default once and never
+  overwrites it). `design/tokens.css` (CSS variables) and `design/styles.html` (the color and style sheet) are
+  generated from it. UI items (`ui: true` in the backlog frontmatter) are designed as HTML mockups from these tokens
+  and approved before development.
 - `.factory/manifest.json` – which factory version and which agent versions were installed here, with content hashes.
   A file whose hash no longer matches is shown as "changed locally" in the factory dashboard. Agents never edit it.
 
-Agents never edit `.sdlc/`, `.claude/`, `.factory/`, `backlog/` or this file.
+Agents never edit `.sdlc/`, `.claude/`, `.factory/`, `backlog/`, `design/tokens.json` or this file. The one exception is the
+designer, which writes only inside the mockup folder it is given (`.sdlc/runs/<runId>/design/rev-<n>/`).
 
 ## Stack (defaults; `PROJECT.md` can narrow them)
 

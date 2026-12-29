@@ -1,0 +1,121 @@
+@using Factory.Orchestrator.Design
+@* A project's design tokens: where they come from, the palette, the other tokens and the contrast results. *@
+@if (Status is null)
+{
+    <MudProgressCircular Indeterminate="true" aria-label="Reading the design tokens" />
+}
+else
+{
+    var source = Status.Source;
+    <MudText Typo="Typo.body2" Class="mb-2">
+        Every color, font, size, spacing step, radius and shadow the designer may use comes from <code>@DesignTokenStore.TokensRelativePath</code> in this repository.
+        Each token becomes a CSS variable in <code>@DesignTokenStore.CssRelativePath</code> (for example <code>color.brand.primary</code> becomes
+        <code>--color-brand-primary</code>), and <code>@DesignTokenStore.StyleSheetRelativePath</code> is the color and style sheet. To change a color, edit its
+        value in the tokens file, then regenerate. <code>design/README.md</code> in the repository explains the format.
+    </MudText>
+
+    @if (!Status.HasProjectFile)
+    {
+        <MudAlert Severity="Severity.Info" Class="mb-3">
+            This repository has no <code>@DesignTokenStore.TokensRelativePath</code> yet, so design runs use the @DesignTokenStore.DefaultLabel shown below.
+            Add the default to the repository to make it yours; the factory never overwrites it afterwards.
+        </MudAlert>
+    }
+    else if (source.Tokens is not null && !Status.CssUpToDate)
+    {
+        <MudAlert Severity="Severity.Warning" Class="mb-3" role="alert">
+            <code>@DesignTokenStore.CssRelativePath</code> does not match the tokens file. Regenerate it, then commit both.
+        </MudAlert>
+    }
+
+    @if (source.Result.Errors.Count > 0)
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-3" role="alert">
+            <MudText Typo="Typo.subtitle2">@source.Label cannot be used. Design runs stop until it is fixed:</MudText>
+            <ul>@foreach (var error in source.Result.Errors.Take(20)) { <li>@error</li> }</ul>
+        </MudAlert>
+    }
+
+    @if (Status.OtherCandidates.Count > 0)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+            Other files that look like design tokens: @string.Join(", ", Status.OtherCandidates). The factory reads only <code>@DesignTokenStore.TokensRelativePath</code>;
+            copy their values into it if they hold your brand colors.
+        </MudAlert>
+    }
+
+    <MudStack Row="true" Spacing="2" Class="mb-3" Wrap="Wrap.Wrap">
+        @if (!Status.HasProjectFile)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="Busy" OnClick="OnSeed">Add the default tokens to the repository</MudButton>
+        }
+        else
+        {
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(Busy || source.Tokens is null)" OnClick="OnBuild">Regenerate tokens.css and styles.html</MudButton>
+        }
+    </MudStack>
+
+    @if (source.Tokens is { } tokens)
+    {
+        var contrast = tokens.CheckContrast().Select(DesignContrastRecord.From).ToList();
+        var failing = contrast.Count(c => !c.Passes);
+        <MudText Typo="Typo.body2" Class="mb-3">
+            From <strong>@source.Label</strong> · @tokens.Tokens.Count tokens · sha256 <code>@tokens.Sha256[..12]</code> ·
+            @if (failing == 0)
+            {
+                <span>all @contrast.Count contrast pairs meet WCAG 2.1 AA</span>
+            }
+            else
+            {
+                <strong>@failing of @contrast.Count contrast pairs fail WCAG 2.1 AA</strong>
+            }
+        </MudText>
+
+        <MudText Typo="Typo.h6" HtmlTag="h3" Class="mb-2">Colors</MudText>
+        @foreach (var group in tokens.OfType(DesignTokenType.Color).GroupBy(t => t.Group))
+        {
+            <MudText Typo="Typo.subtitle2" HtmlTag="h4" Class="mt-2 mb-1"><code>@group.Key</code></MudText>
+            <ul class="token-swatches" aria-label="@($"Colors in {group.Key}")">
+                @foreach (var token in group)
+                {
+                    var value = tokens.Resolve(token.Name);
+                    <li>
+                        <span class="token-swatch" style="@($"background-color: {value}")" aria-hidden="true"></span>
+                        <span><strong>@token.Name[(token.Group.Length + 1)..]</strong> <code>@value</code></span>
+                        <span class="token-meta"><code>@token.CssVariable</code>@(token.AliasOf is { } alias ? $" · follows {alias}" : "")</span>
+                        @if (!string.IsNullOrWhiteSpace(token.Description))
+                        {
+                            <span class="token-meta">@token.Description</span>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+
+        <MudText Typo="Typo.h6" HtmlTag="h3" Class="mt-4 mb-2">Contrast (WCAG 2.1 AA)</MudText>
+        <ContrastTable Rows="contrast" />
+
+        <MudText Typo="Typo.h6" HtmlTag="h3" Class="mt-4 mb-2">Fonts, sizes, spacing and other tokens</MudText>
+        <MudSimpleTable Dense="true" aria-label="Design tokens other than colors">
+            <thead><tr><th scope="col">Token</th><th scope="col">CSS variable</th><th scope="col">Value</th><th scope="col">Type</th></tr></thead>
+            <tbody>
+                @foreach (var token in tokens.Tokens.Where(t => t.Type != DesignTokenType.Color))
+                {
+                    <tr><td>@token.Name</td><td><code>@token.CssVariable</code></td><td><code>@tokens.Resolve(token.Name)</code></td><td>@token.Type</td></tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+
+        @foreach (var warning in source.Result.Warnings.Where(w => !w.Contains("WCAG 2.1 AA asks", StringComparison.Ordinal)))
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">@warning</MudAlert>
+        }
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public DesignTokenStatus? Status { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback OnSeed { get; set; }
+    [Parameter] public EventCallback OnBuild { get; set; }
+}

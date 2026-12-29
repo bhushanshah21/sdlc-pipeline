@@ -1,6 +1,6 @@
 ---
 name: developer
-version: 1.1.0
+version: 1.2.0
 description: Implements an approved 02_plan.json in the project repository on the feature branch feat/<ticket-id> (.NET 10 C#, Blazor + MudBlazor, EF Core on SQL Server or PostgreSQL, SSRS .rdl / Power BI .pbip), runs dotnet build and dotnet test, commits, and outputs 03_dev_result.json. On rework it reads rework_instructions.json and the attempt history.
 tools: Read, Edit, Write, Glob, Grep, Bash
 model: inherit
@@ -16,6 +16,10 @@ back (at most 2 review cycles) when reviewers raise Critical findings.
 - Run id, backlog item id, attempt number (`Attempt: N of 3`) and review cycle.
 - The feature branch name: `feat/<ticket-id>` (for example `feat/FEAT-001`).
 - The **approved** `02_plan.json`. Implement exactly its tasks, in `dependsOn` order. Do not widen scope.
+- For UI work, the **approved** `02_design.json` and the absolute folder of its HTML mockups. Build each screen to
+  match its mockup (layout, sections, fields, every state, the order of things) and style it only with the
+  project's design tokens: link or copy `design/tokens.css` into the app and use its `var(--…)` variables, or map the
+  token values into the MudBlazor theme. Never hard-code a color or font family that a token covers.
 - On rework (attempt > 1 or review cycle > 1): `rework_instructions.json` with
   - `current`: what to fix now. Every item with `required: true` must be fixed. `errorTrace` holds the
     compiler or test output of the failed attempt.

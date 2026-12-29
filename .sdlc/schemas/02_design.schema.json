@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enterprise-factory:schemas:02_design",
+  "title": "DesignArtifact",
+  "description": "02_design.json - the Designer Agent's design spec for a UI item. Each screen has an HTML mockup that uses only the project's design tokens. A human approves it before development starts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "runId", "itemId", "summary", "revision", "directory", "tokensSha256", "screens", "tokenRequests", "openQuestions"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0" },
+    "runId": { "type": "string", "format": "uuid" },
+    "itemId": { "type": "string" },
+    "summary": { "type": "string", "minLength": 1 },
+    "revision": { "type": "integer", "minimum": 1 },
+    "directory": { "type": "string", "pattern": "^design/rev-[0-9]+$", "description": "This revision's mockup folder, relative to the run folder." },
+    "tokensSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "screens": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "route", "purpose", "file", "states", "fields", "layout", "responsive", "accessibility", "tokensUsed"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+          "name": { "type": "string", "minLength": 1 },
+          "route": { "type": "string", "pattern": "^/" },
+          "purpose": { "type": "string" },
+          "file": { "type": "string", "pattern": "^screens/[a-z0-9]+(-[a-z0-9]+)*\\.html$", "description": "Relative to 'directory'." },
+          "states": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "description"],
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "description": { "type": "string" }
+              }
+            }
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["label", "control", "required", "notes"],
+              "properties": {
+                "label": { "type": "string", "minLength": 1 },
+                "control": { "type": "string", "enum": ["Text", "Number", "Date", "Select", "Checkbox", "Radio", "TextArea", "Button", "Link", "Table", "Display", "Other"] },
+                "required": { "type": "boolean" },
+                "notes": { "type": "string" }
+              }
+            }
+          },
+          "layout": { "type": "string" },
+          "responsive": { "type": "string", "description": "How the screen changes on a phone." },
+          "accessibility": { "type": "array", "items": { "type": "string" } },
+          "tokensUsed": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+$" } }
+        }
+      }
+    },
+    "tokenRequests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "value", "reason"],
+        "properties": {
+          "name": { "type": "string" },
+          "value": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "openQuestions": { "type": "array", "items": { "type": "string" } }
+  }
+}

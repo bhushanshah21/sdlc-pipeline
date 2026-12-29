@@ -68,6 +68,13 @@ public static class ServiceCollectionExtensions
                 ? new NoopWorkspaceVerifier()
                 : sp.GetRequiredService<CommandWorkspaceVerifier>());
 
+        // Desktop / Mobile screenshots of the Design stage's mockups (skipped in Simulated mode).
+        services.AddSingleton<Design.PlaywrightMockupCapture>();
+        services.AddSingleton<Design.IMockupCapture>(sp =>
+            sp.GetRequiredService<IOptions<FactoryOptions>>().Value.Claude.Mode == AgentRunnerMode.Simulated
+                ? new Design.NoopMockupCapture()
+                : sp.GetRequiredService<Design.PlaywrightMockupCapture>());
+
         AddEpisodicMemory(services);
 
         services.AddSingleton<IRunQueue, ChannelRunQueue>();

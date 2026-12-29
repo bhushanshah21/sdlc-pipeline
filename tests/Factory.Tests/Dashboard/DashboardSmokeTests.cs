@@ -160,6 +160,66 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
     }
 
     [Fact]
+    public async Task UiItem_StopsAtTheDesignGate_WithLiveMockupsScreenshotsSlotAndTheStyleSheet()
+    {
+        var engine = _factory.Services.GetRequiredService<IWorkflowEngine>();
+        var runId = await engine.StartRunAsync(await _factory.ProjectIdAsync(), "FEAT-904", "smoke-test");
+        await engine.ExecuteAsync(runId);
+        await WaitForStageAsync(runId, WorkflowStage.AwaitingPlanApproval);
+        await engine.ApproveAsync(runId, "smoke-test");
+        await engine.ExecuteAsync(runId);
+        await WaitForStageAsync(runId, WorkflowStage.AwaitingDesignApproval);
+        using var client = _factory.CreateClient();
+
+        var html = await client.GetStringAsync($"/runs/{runId}");
+
+        Assert.Contains("Awaiting Design Approval", html, StringComparison.Ordinal);
+        Assert.Contains("Approve design", html, StringComparison.Ordinal);
+        Assert.Contains("Reject with feedback", html, StringComparison.Ordinal);
+        Assert.Contains("Sales orders", html, StringComparison.Ordinal);
+        Assert.Contains($"src=\"/design-files/{runId:D}/design/rev-1/screens/sales-orders.html\" sandbox=\"allow-scripts\"", html, StringComparison.Ordinal);
+        Assert.Contains("Color and style sheet", html, StringComparison.Ordinal);
+        Assert.Contains("Uses only design tokens", html, StringComparison.Ordinal);
+        Assert.Contains("All 24 contrast pairs pass", html, StringComparison.Ordinal);
+        Assert.Contains("Screenshots: Skipped", html, StringComparison.Ordinal); // Simulated mode takes none
+
+        // The mockup is served from the project's run folder, in a sandbox without same-origin rights.
+        var mockup = await client.GetAsync($"/design-files/{runId:D}/design/rev-1/screens/sales-orders.html");
+        var css = await client.GetAsync($"/design-files/{runId:D}/design/rev-1/tokens.css");
+        var sheet = await client.GetStringAsync($"/design-files/{runId:D}/design/rev-1/styles.html");
+        var check = await client.GetAsync($"/design-files/{runId:D}/02_design_check.json");
+        var traversal = await client.GetAsync($"/design-files/{runId:D}/design/..%2F..%2F..%2F..%2Fbacklog%2FFEAT-904.md");
+        Assert.Equal(HttpStatusCode.OK, mockup.StatusCode);
+        Assert.Equal("text/html", mockup.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(Factory.Dashboard.Endpoints.DesignFileEndpoints.SandboxPolicy, mockup.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Equal("nosniff", mockup.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Equal("text/css", css.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("--color-brand-primary", await css.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Contains("Contrast (WCAG 2.1 AA)", sheet, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.NotFound, check.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, traversal.StatusCode);
+
+        await engine.ApproveAsync(runId, "smoke-test");
+        await engine.ExecuteAsync(runId);
+        await WaitForStageAsync(runId, WorkflowStage.AwaitingPrApproval);
+    }
+
+    [Fact]
+    public async Task ProjectPage_ShowsTheDesignTokensPaletteAndContrast()
+    {
+        var projectId = await _factory.ProjectIdAsync();
+        using var client = _factory.CreateClient();
+
+        var detail = await client.GetStringAsync($"/projects/{projectId}?tab=tokens");
+
+        Assert.Contains("Design tokens", detail, StringComparison.Ordinal);
+        Assert.Contains("Regenerate tokens.css and styles.html", detail, StringComparison.Ordinal);
+        Assert.Contains("--color-brand-primary", detail, StringComparison.Ordinal);
+        Assert.Contains("background-color: #0b5cad", detail, StringComparison.Ordinal);
+        Assert.Contains("all 24 contrast pairs meet WCAG 2.1 AA", detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task MemoryPage_ShowsStoreStatusSearchAndTheReviewTabs()
     {
         using var client = _factory.CreateClient();
@@ -323,6 +383,8 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
             File.WriteAllText(_project.Combine("backlog", "FEAT-901.md"), feature.Replace("FEAT-001", "FEAT-901", StringComparison.Ordinal));
             File.WriteAllText(_project.Combine("backlog", "FEAT-902.md"), feature.Replace("FEAT-001", "FEAT-902", StringComparison.Ordinal));
             File.WriteAllText(_project.Combine("backlog", "FEAT-903.md"), feature.Replace("FEAT-001", "FEAT-903", StringComparison.Ordinal));
+            var ui = File.ReadAllText(RepoPaths.SampleBacklog("FEAT-002.md"));
+            File.WriteAllText(_project.Combine("backlog", "FEAT-904.md"), ui.Replace("FEAT-002", "FEAT-904", StringComparison.Ordinal));
         }
 
         /// <summary>The factory root (templates, schemas); no backlog or code of its own.</summary>
