@@ -120,6 +120,16 @@ public sealed class ClaudeOptions
     /// </summary>
     public bool LiveProgress { get; set; } = true;
 
+    /// <summary>
+    /// With <see cref="LiveProgress"/>, also follow the CLI's own session log (<c>&lt;config&gt;/projects/*/&lt;session&gt;.jsonl</c>), which
+    /// gets each step the moment it happens, with its real time. Steps then show even when the CLI's output reaches the
+    /// factory late. Read only.
+    /// </summary>
+    public bool ReadSessionLog { get; set; } = true;
+
+    /// <summary>The CLI's config folder, when it is not <c>CLAUDE_CONFIG_DIR</c> or <c>~/.claude</c>. Only used to find session logs.</summary>
+    public string? ConfigDirectory { get; set; }
+
     /// <summary>How many times to re-prompt the agent when its output fails schema validation.</summary>
     public int SchemaRetryCount { get; set; } = 1;
 

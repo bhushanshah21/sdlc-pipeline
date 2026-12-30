@@ -23,10 +23,17 @@ public sealed record ClaudeStreamLine
 
     /// <summary>The input of a StructuredOutput tool call: the artifact, used if the result line has no structured_output.</summary>
     public string? StructuredOutputJson { get; init; }
+
+    /// <summary>Tool calls whose results this line carries (successful or not): they are no longer running.</summary>
+    public IReadOnlyList<string> FinishedToolUseIds { get; init; } = [];
+
+    /// <summary>When the line says it happened (session log entries carry a timestamp), else when it was read.</summary>
+    public DateTime AtUtc { get; init; }
 }
 
 /// <summary>
-/// Turns stream-json lines into short, human summaries ("Edit src/Pages/Sales.razor", "Run: dotnet build").
+/// Turns stream-json lines, and the same messages in the CLI's session log (<c>~/.claude/projects/*/&lt;session&gt;.jsonl</c>),
+/// into short, human summaries ("Edit src/Pages/Sales.razor", "Run: dotnet build").
 /// Only tool names and inputs are read; tool results (file contents, command output) are never kept, except the
 /// first line of a failed call's error. Paths are shown relative to the agent's working directory.
 /// </summary>
@@ -66,16 +73,26 @@ public static class ClaudeStreamParser
         }
 
         var type = Str(obj, "type");
-        var subagent = obj["parent_tool_use_id"] is JsonValue parent && parent.GetValueKind() == JsonValueKind.String;
+        // stream-json marks a subagent's messages with parent_tool_use_id; the session log with isSidechain.
+        var subagent = (obj["parent_tool_use_id"] is JsonValue parent && parent.GetValueKind() == JsonValueKind.String)
+                       || obj["isSidechain"]?.GetValueKind() == JsonValueKind.True;
+        var at = Timestamp(obj) ?? nowUtc;
         return type switch
         {
-            "result" => new ClaudeStreamLine { IsJson = true, IsResult = true, SessionId = Str(obj, "session_id") },
-            "system" when Str(obj, "subtype") == "init" => Init(obj, nowUtc),
-            "assistant" => Assistant(obj, workingDirectory, nowUtc, subagent),
-            "user" => ToolResults(obj, nowUtc, subagent),
-            _ => Ignored,
+            "result" => new ClaudeStreamLine { IsJson = true, IsResult = true, SessionId = Str(obj, "session_id"), AtUtc = at },
+            "system" when Str(obj, "subtype") == "init" => Init(obj, at),
+            "assistant" => Assistant(obj, workingDirectory, at, subagent),
+            "user" => ToolResults(obj, at, subagent),
+            _ => new ClaudeStreamLine { IsJson = true, AtUtc = at },
         };
     }
+
+    /// <summary>The session log's "timestamp" (ISO 8601). Stream lines have none.</summary>
+    private static DateTime? Timestamp(JsonObject obj) =>
+        Str(obj, "timestamp") is { } text
+        && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed)
+            ? parsed.UtcDateTime
+            : null;
 
     private static ClaudeStreamLine Init(JsonObject obj, DateTime now)
     {
@@ -85,6 +102,7 @@ public static class ClaudeStreamParser
             IsJson = true,
             Model = model,
             SessionId = Str(obj, "session_id"),
+            AtUtc = now,
             Activities = [new AgentActivity(now, AgentActivityKind.Started, model is null ? "Session started" : $"Session started ({model})")],
         };
     }
@@ -94,15 +112,18 @@ public static class ClaudeStreamParser
         var activities = new List<AgentActivity>();
         IReadOnlyList<AgentTodo>? todos = null;
         string? structured = null;
+        var messageId = obj["message"] is JsonObject message ? Str(message, "id") : null;
         foreach (var item in Content(obj))
         {
             switch (Str(item, "type"))
             {
                 case "text" when Str(item, "text") is { } text && FirstLine(text) is { Length: > 0 } first:
-                    activities.Add(new AgentActivity(now, AgentActivityKind.Message, Prefix(subagent, first)));
+                    activities.Add(new AgentActivity(now, AgentActivityKind.Message, Prefix(subagent, first),
+                        Key: messageId is null ? null : $"text:{messageId}:{first}"));
                     break;
                 case "tool_use":
                     var name = Str(item, "name") ?? "tool";
+                    var toolUseId = Str(item, "id");
                     var input = item["input"] as JsonObject ?? [];
                     if (name == "StructuredOutput" && !subagent)
                     {
@@ -115,28 +136,42 @@ public static class ClaudeStreamParser
                     }
 
                     var (summary, file) = Describe(name, input, workingDirectory, todos);
-                    activities.Add(new AgentActivity(now, AgentActivityKind.Tool, Prefix(subagent, summary), name, subagent ? null : file));
+                    activities.Add(new AgentActivity(now, AgentActivityKind.Tool, Prefix(subagent, summary), name, subagent ? null : file,
+                        toolUseId, toolUseId is null ? null : "tool:" + toolUseId));
                     break;
             }
         }
 
-        return new ClaudeStreamLine { IsJson = true, Activities = activities, Todos = todos, StructuredOutputJson = structured };
+        return new ClaudeStreamLine { IsJson = true, Activities = activities, Todos = todos, StructuredOutputJson = structured, AtUtc = now };
     }
 
     private static ClaudeStreamLine ToolResults(JsonObject obj, DateTime now, bool subagent)
     {
         var activities = new List<AgentActivity>();
+        var finished = new List<string>();
         foreach (var item in Content(obj))
         {
-            if (Str(item, "type") == "tool_result" && item["is_error"]?.GetValueKind() == JsonValueKind.True)
+            if (Str(item, "type") != "tool_result")
+            {
+                continue;
+            }
+
+            var toolUseId = Str(item, "tool_use_id");
+            if (toolUseId is not null)
+            {
+                finished.Add(toolUseId);
+            }
+
+            if (item["is_error"]?.GetValueKind() == JsonValueKind.True)
             {
                 var detail = FirstLine(ResultText(item["content"]));
                 activities.Add(new AgentActivity(now, AgentActivityKind.ToolFailed,
-                    Prefix(subagent, detail is { Length: > 0 } ? $"Tool error: {detail}" : "A tool call failed")));
+                    Prefix(subagent, detail is { Length: > 0 } ? $"Tool error: {detail}" : "A tool call failed"),
+                    ToolUseId: toolUseId, Key: toolUseId is null ? null : "error:" + toolUseId));
             }
         }
 
-        return new ClaudeStreamLine { IsJson = true, Activities = activities };
+        return new ClaudeStreamLine { IsJson = true, Activities = activities, FinishedToolUseIds = finished, AtUtc = now };
     }
 
     /// <summary>A one-line description of a tool call, and the file it writes, if any.</summary>
