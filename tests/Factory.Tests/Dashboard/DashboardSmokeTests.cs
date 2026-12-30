@@ -67,6 +67,45 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
         Assert.Contains("Reject with feedback", html, StringComparison.Ordinal);
         Assert.Contains("Resume", html, StringComparison.Ordinal);
         Assert.Contains("Step log", html, StringComparison.Ordinal);
+
+        // The last agent's steps stay on the page after it finishes (simulated agents report a few).
+        Assert.Contains("Live progress", html, StringComparison.Ordinal);
+        Assert.Contains("planner", html, StringComparison.Ordinal);
+        Assert.Contains("Read backlog/FEAT-001.md", html, StringComparison.Ordinal);
+        Assert.Contains("Finished after", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunDetailPage_WhileAnAgentWorks_ShowsItsLatestStepToDoListAndEditedFiles()
+    {
+        var runId = Guid.NewGuid();
+        var projectId = await _factory.ProjectIdAsync();
+        await using (var db = await _factory.Services.GetRequiredService<IDbContextFactory<FactoryDbContext>>().CreateDbContextAsync())
+        {
+            db.Runs.Add(new WorkflowRun
+            {
+                Id = runId, ProjectId = projectId, ItemId = "FEAT-905", ItemTitle = "Live progress", Source = "markdown", CreatedBy = "t",
+                CreatedUtc = DateTime.UtcNow, UpdatedUtc = DateTime.UtcNow, Stage = WorkflowStage.Developing, IsExecuting = true, DevAttempts = 2,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var store = _factory.Services.GetRequiredService<Factory.Orchestrator.Agents.IAgentProgressStore>();
+        using var session = store.Begin(new Factory.Orchestrator.Agents.AgentProgressStart(runId, "developer", WorkflowStage.Developing, 2));
+        session.SetTodos([new("Add the region filter", "completed"), new("Write the tests", "in_progress"), new("Run the build", "pending")]);
+        session.Report(new(DateTime.UtcNow, Factory.Orchestrator.Agents.AgentActivityKind.Tool, "Edit SampleApp/Components/Pages/Sales.razor", "Edit",
+            "SampleApp/Components/Pages/Sales.razor"));
+        session.Report(new(DateTime.UtcNow, Factory.Orchestrator.Agents.AgentActivityKind.Tool, "Run: dotnet test --nologo", "Bash"));
+        using var client = _factory.CreateClient();
+
+        var html = await client.GetStringAsync($"/runs/{runId}");
+
+        Assert.Contains("Running for", html, StringComparison.Ordinal);
+        Assert.Contains("attempt 2", html, StringComparison.Ordinal);
+        Assert.Contains("Now: Run: dotnet test --nologo", html, StringComparison.Ordinal);
+        Assert.Contains("1 of 3 done", html, StringComparison.Ordinal);
+        Assert.Contains("2 tool calls", html, StringComparison.Ordinal);
+        Assert.Contains("SampleApp/Components/Pages/Sales.razor", html, StringComparison.Ordinal);
     }
 
     [Fact]

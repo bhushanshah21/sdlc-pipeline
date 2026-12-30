@@ -162,7 +162,7 @@ The example project `examples/SampleSales` has FEAT-001 and BUG-001 in its `back
 2. The worker runs the **intake** agent with the project repository as working directory, so the CLI loads the
    project's own `CLAUDE.md` and `.claude/agents/intake.md`:
    ```bash
-   claude -p --agent intake --output-format json --json-schema "<01_intake.schema.json, minified, without $schema>"
+   claude -p --agent intake --output-format stream-json --verbose --json-schema "<01_intake.schema.json, minified, without $schema>"
    ```
    The schemas in `.sdlc/schemas` declare JSON Schema draft 2020-12, which the CLI's own validator does not know
    (it fails with `no schema with key or ref "https://json-schema.org/draft/2020-12/schema"`). The runner therefore
@@ -177,7 +177,7 @@ The example project `examples/SampleSales` has FEAT-001 and BUG-001 in its `back
 4. The run stops at **Awaiting Plan Approval**. On the run page, read `02_plan.json`, then either
    **Approve plan**, or **Reject with feedback** (the feedback is sent to the planner and a new plan is produced).
 5. Watch progress on the **Pipeline Board**; open **Step log** on the run page for prompts, outputs, timings,
-   tokens and errors.
+   tokens and errors. While an agent works, **Live progress** on the run page shows what it is doing (below).
 6. After **Approve plan**, the run moves to **Developing** and continues on its own until the PR gate (below).
 
 ## 6. Execution, QA, parallel review and rework (Step 2)
@@ -408,6 +408,33 @@ nothing is dropped. Runs from before Step 4 have no project and keep reading the
 `.sdlc/runs/`. New runs always need a registered project. `AddProjectDatabases` adds `factory.Projects.Databases`
 (default 1, SQL Server, for existing projects).
 
+### Live progress while an agent works
+
+The run page's **Live progress** panel shows, for each agent that is running (each of the three reviewers gets its own block):
+
+- **Recent steps:** each file read or edited, each command run, short messages and failed tool calls, newest first,
+  with how long the agent has been running, how many tool calls it made and how long ago the last step was.
+  Tool output and file contents are never shown or kept. A note appears when no new step has come for 2 minutes
+  (usually a long build or test run).
+- **The agent's to-do list,** when it keeps one (its TodoWrite tool), with how many items are done.
+- **Files changed:** what git reports in the project folder since the commit the agent started on, committed or not,
+  with added and removed lines, and new files git does not track yet. Files that already had uncommitted changes
+  when the agent started (for example from an earlier dev attempt) are marked "changed before". Without git, the
+  panel lists the files the agent edited with its own tools.
+
+How it works: the runner starts the CLI with `--output-format stream-json --verbose` (print mode refuses
+stream-json without `--verbose`) and reads its output line by line. Each line becomes a short step in an in-memory
+store; only the final `result` line is kept, and it is parsed and schema-validated exactly as before. If the result
+line has no `structured_output`, the artifact from the agent's `StructuredOutput` tool call is used. Before each agent
+starts, the runner records `git rev-parse HEAD` and the files that are already dirty; the dashboard runs
+`git status`, `git diff --name-status` and `git diff --numstat` against that commit every 5 seconds while the agent runs and the page is
+open (read only, with `GIT_OPTIONAL_LOCKS=0` so it never holds the index lock the agent needs).
+
+The panel keeps the last 12 agents of a run (the finished ones behind **Show earlier agents**) until the dashboard
+restarts. A timed-out agent's error names its last step. To go back to the single JSON result (nothing shows until
+the agent finishes), set `Factory:Claude:LiveProgress` to `false`. The full transcript of every session is still in
+`%USERPROFILE%\.claude\projects\` (Windows) or `~/.claude/projects/`.
+
 ## 9. Design stage: HTML mockups from design tokens
 
 Mark an item as UI work with `ui: true` in its backlog frontmatter (see `examples/SampleSales/backlog/FEAT-002.md`).
@@ -471,6 +498,7 @@ The `AddDesignStage` migration adds four columns to `factory.WorkflowRuns` (`Des
 | `Claude:Mode` | `Cli` | `Cli` or `Simulated` |
 | `Claude:ExecutablePath` | `claude` | Use `claude.cmd` / full path on Windows if needed |
 | `Claude:TimeoutSeconds` | `900` | Per agent call |
+| `Claude:LiveProgress` | `true` | Stream each agent's steps to the run page (`stream-json`); `false` waits for the single JSON result |
 | `Claude:SchemaRetryCount` | `1` | Re-prompts after a schema violation |
 | `Claude:Model`, `Claude:PermissionMode`, `Claude:MaxTurns`, `Claude:ExtraArguments` | empty | Passed through to the CLI |
 | `Claude:Agents:<name>` | see appsettings | Per-agent `PermissionMode`, `AllowedTools`, `MaxTurns`, `TimeoutSeconds` |
