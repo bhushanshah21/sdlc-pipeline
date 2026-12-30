@@ -23,7 +23,11 @@ else
     <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="2" Class="mb-2">
         <MudText Typo="Typo.h4" HtmlTag="h1">@_run.ItemId: @_run.ItemTitle</MudText>
         <StageChip Stage="_run.Stage" Size="Size.Medium" />
-        @if (_run.IsExecuting)
+        @if (_run.IsPaused)
+        {
+            <MudChip T="string" Color="Color.Warning" Icon="@Icons.Material.Filled.Pause">@(Engine.IsRunning(RunId) ? "Stopping" : "Paused")</MudChip>
+        }
+        else if (_run.IsExecuting)
         {
             <MudChip T="string" Color="Color.Info" Icon="@Icons.Material.Filled.Autorenew">Agent running</MudChip>
         }
@@ -73,11 +77,45 @@ else
         </MudAlert>
     }
 
-    <LiveAgentProgress RunId="RunId" IsExecuting="_run.IsExecuting" />
+    @if (_run.IsPaused || _stopping)
+    {
+        <MudAlert Severity="Severity.Warning" Class="mb-3" role="status" data-testid="paused-banner">
+            @if (_run.IsPaused)
+            {
+                <MudText Typo="Typo.subtitle2">Paused in @_run.Stage.ToDisplayName()@(_run.PausedUtc is { } at ? $" since {at.ToLocalTime():g}" : "")</MudText>
+                <MudText Typo="Typo.body2">@_run.PauseReason@(_run.PausedBy is null ? "" : $" ({_run.PausedBy})") It continues from its last checkpoint when you press Resume.</MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2">Stopping: the agent and its child processes are being ended.</MudText>
+            }
+        </MudAlert>
+    }
+
+    <LiveAgentProgress RunId="RunId" IsExecuting="@(_run.IsExecuting && !_run.IsPaused)" />
 
     <MudPaper Class="pa-4 mb-4" Elevation="1">
         <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Controls</MudText>
         <MudGrid Spacing="3">
+            @if (_run.Stage.IsAgentStage())
+            {
+                <MudItem xs="12" data-testid="run-control">
+                    @if (_run.IsPaused)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
+                                   Disabled="@(_busy || Engine.IsRunning(RunId))" OnClick="ResumePausedAsync">Resume @_run.Stage.ToDisplayName()</MudButton>
+                        <MudText Typo="Typo.caption" Class="ml-2">Starts the stage again from the saved artifacts of the stages before it.</MudText>
+                    }
+                    else
+                    {
+                        <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.StopCircle"
+                                   Disabled="@(_busy || _stopping)" OnClick="StopAsync">Stop</MudButton>
+                        <MudText Typo="Typo.caption" Class="ml-2">
+                            Ends the running agent and its child processes. The attempt is not counted as a failure; the run waits here until you resume it.
+                        </MudText>
+                    }
+                </MudItem>
+            }
             @if (_run.Stage == WorkflowStage.AwaitingPrApproval)
             {
                 <MudItem xs="12" md="6">
@@ -409,6 +447,11 @@ else
             }
 
             _error = null;
+            if (_run.IsPaused || !_run.Stage.IsAgentStage())
+            {
+                _stopping = false;
+            }
+
             _dev = TryParse<DevResultArtifact>(_run.DevResultJson);
             _qa = TryParse<QaReportArtifact>(_run.QaReportJson);
             _review = TryParse<ReviewReportArtifact>(_run.ReviewJson);
@@ -454,6 +497,16 @@ else
             throw new InvalidOperationException(result.Error ?? "The pull request could not be opened.");
         }
     }, "Branch pushed and pull request updated.");
+
+    private bool _stopping;
+
+    private Task StopAsync() => ActAsync(async () =>
+    {
+        var result = await Engine.StopAsync(RunId, Environment.UserName, "Stopped from the run page.");
+        _stopping = result == StopRunResult.Stopping;
+    }, "Stop requested.");
+
+    private Task ResumePausedAsync() => ActAsync(() => Engine.ResumeAsync(RunId, Environment.UserName), "Resumed.");
 
     private Task ResumeAtAsync(WorkflowStage stage) => ActAsync(() => Engine.ResumeFromStepAsync(RunId, stage, Environment.UserName),
         $"Resuming at {stage.ToDisplayName()}.");
@@ -516,6 +569,7 @@ else
         StepOutcome.Succeeded or StepOutcome.Approved => Color.Success,
         StepOutcome.Failed or StepOutcome.Rejected => Color.Error,
         StepOutcome.Resumed or StepOutcome.Recovered => Color.Info,
+        StepOutcome.Paused => Color.Warning,
         _ => Color.Default,
     };
 

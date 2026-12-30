@@ -6,7 +6,10 @@ using Microsoft.Extensions.Options;
 
 namespace Factory.Orchestrator.Hosting;
 
-/// <summary>Drains the run queue in the background. On start it re-queues runs interrupted by a restart.</summary>
+/// <summary>
+/// Drains the run queue in the background. On start it pauses runs interrupted by a restart, so they wait for Resume
+/// (or re-queues them when Factory:AutoResumeInterruptedRuns is true).
+/// </summary>
 public sealed partial class WorkflowWorker(
     IWorkflowEngine engine,
     IRunQueue queue,
@@ -18,9 +21,13 @@ public sealed partial class WorkflowWorker(
         try
         {
             var recovered = await engine.RecoverInterruptedRunsAsync(stoppingToken).ConfigureAwait(false);
-            if (recovered > 0)
+            if (recovered > 0 && options.Value.AutoResumeInterruptedRuns)
             {
                 LogRecovered(logger, recovered);
+            }
+            else if (recovered > 0)
+            {
+                LogPausedAfterRestart(logger, recovered);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -42,7 +49,7 @@ public sealed partial class WorkflowWorker(
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
-                    // Shutting down; the run resumes from its checkpoint on next start.
+                    // Shutting down; on next start the run is paused at its checkpoint (or resumed, if auto-resume is on).
                 }
                 catch (Exception ex)
                 {
@@ -60,6 +67,9 @@ public sealed partial class WorkflowWorker(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Recovered {Count} interrupted run(s) from their last checkpoint")]
     private static partial void LogRecovered(ILogger logger, int count);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Paused {Count} run(s) that were in an agent stage when the factory stopped; they wait for Resume")]
+    private static partial void LogPausedAfterRestart(ILogger logger, int count);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not recover interrupted runs; is the database reachable?")]
     private static partial void LogRecoveryFailed(ILogger logger, Exception exception);

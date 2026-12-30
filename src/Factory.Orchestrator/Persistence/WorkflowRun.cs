@@ -32,6 +32,19 @@ public sealed class WorkflowRun
     /// <summary>True while a worker is executing an agent stage. Left true if the process dies, which is how recovery finds it.</summary>
     public bool IsExecuting { get; set; }
 
+    /// <summary>
+    /// True when a person stopped the run, or the factory restarted while it was in an agent stage. A paused run stays in its
+    /// stage and is not queued again until someone resumes it. The stopped attempt is not counted.
+    /// </summary>
+    public bool IsPaused { get; set; }
+
+    public DateTime? PausedUtc { get; set; }
+
+    /// <summary>Who paused the run: the person who pressed Stop, or "system" after a restart.</summary>
+    public string? PausedBy { get; set; }
+
+    public string? PauseReason { get; set; }
+
     /// <summary>Developer attempts in the current review cycle (max <see cref="WorkflowLimits.MaxDevAttempts"/>).</summary>
     public int DevAttempts { get; set; }
 
