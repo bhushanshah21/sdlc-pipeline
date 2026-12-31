@@ -24,8 +24,22 @@ public enum AgentActivityKind
     Finished,
 }
 
-/// <summary>One step an agent took, summarised for people (never a tool's output or a file's content).</summary>
-public sealed record AgentActivity(DateTime AtUtc, AgentActivityKind Kind, string Summary, string? Tool = null, string? FilePath = null);
+/// <summary>
+/// One step an agent took, summarised for people (never a tool's output or a file's content).
+/// <paramref name="ToolUseId"/>: the CLI's id for a tool call, so the step can show as running until its result arrives.
+/// <paramref name="Key"/>: the same step read from two sources (the CLI's output and its session log) is kept once.
+/// </summary>
+public sealed record AgentActivity(
+    DateTime AtUtc,
+    AgentActivityKind Kind,
+    string Summary,
+    string? Tool = null,
+    string? FilePath = null,
+    string? ToolUseId = null,
+    string? Key = null);
+
+/// <summary>A tool call that has started and has no result yet, such as a build or a test run.</summary>
+public sealed record RunningStep(string ToolUseId, string Summary, DateTime StartedUtc, string? Tool);
 
 /// <summary>One item of the agent's own to-do list (its TodoWrite tool), the best measure of how far along it is.</summary>
 public sealed record AgentTodo(string Content, string Status)
@@ -69,6 +83,16 @@ public sealed record AgentProgressSnapshot
     public IReadOnlyList<string> FilesEdited { get; init; } = [];
 
     public IReadOnlyList<AgentTodo> Todos { get; init; } = [];
+
+    /// <summary>Tool calls still waiting for their result, oldest first. Empty while the agent is thinking.</summary>
+    public IReadOnlyList<RunningStep> Running { get; init; } = [];
+
+    /// <summary>When the latest tool result came back or the session started: with nothing running, the agent has been thinking since.</summary>
+    public DateTime ThinkingSinceUtc { get; init; }
+
+    /// <summary>Whether steps are also read from the CLI's own session log (they arrive even if the CLI's output is held back).</summary>
+    public bool ReadingSessionLog { get; init; }
+
     public string? WorkingDirectory { get; init; }
     public string? BaselineCommit { get; init; }
     public IReadOnlyCollection<string> DirtyAtStart { get; init; } = [];
@@ -84,6 +108,12 @@ public interface IAgentProgressSession : IDisposable
     void SetSession(string? model, string? sessionId);
 
     void SetTodos(IReadOnlyList<AgentTodo> todos);
+
+    /// <summary>Tool calls whose results came back: they stop showing as running.</summary>
+    void ToolsFinished(IReadOnlyCollection<string> toolUseIds, DateTime atUtc);
+
+    /// <summary>Steps are now also read from the CLI's session log.</summary>
+    void ReadingSessionLog();
 
     void Complete(bool succeeded, string summary);
 }
@@ -111,6 +141,9 @@ public sealed class InMemoryAgentProgressStore(TimeProvider? time = null) : IAge
     public const int MaxSessionsPerRun = 12;
     public const int MaxRuns = 100;
     public const int MaxFilesPerSession = 500;
+
+    /// <summary>How many step keys a session remembers to drop the second copy of a step (the two copies arrive close together).</summary>
+    public const int MaxRememberedKeys = 2000;
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly ConcurrentDictionary<Guid, RunProgress> _runs = new();
@@ -231,7 +264,13 @@ public sealed class InMemoryAgentProgressStore(TimeProvider? time = null) : IAge
         private readonly Queue<AgentActivity> _recent = new();
         private readonly List<string> _files = [];
         private readonly HashSet<string> _fileSet = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+        private readonly Queue<string> _seenOrder = new();
+        private readonly Dictionary<string, RunningStep> _running = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _finishedTools = new(StringComparer.Ordinal);
         private readonly Guid _key = Guid.NewGuid();
+        private DateTime _thinkingSince = startedUtc;
+        private bool _readingLog;
         private IReadOnlyList<AgentTodo> _todos = [];
         private readonly DateTime _started = startedUtc;
         private DateTime _last = startedUtc;
@@ -269,7 +308,7 @@ public sealed class InMemoryAgentProgressStore(TimeProvider? time = null) : IAge
             ArgumentNullException.ThrowIfNull(activity);
             lock (_gate)
             {
-                if (_finished is not null)
+                if (_finished is not null || !FirstTime(activity.Key))
                 {
                     return;
                 }
@@ -278,6 +317,14 @@ public sealed class InMemoryAgentProgressStore(TimeProvider? time = null) : IAge
                 if (activity.Kind == AgentActivityKind.Tool)
                 {
                     _toolCalls++;
+                    if (activity.ToolUseId is { Length: > 0 } id && !_finishedTools.Contains(id) && _running.Count < MaxActivitiesPerSession)
+                    {
+                        _running[id] = new RunningStep(id, activity.Summary, activity.AtUtc, activity.Tool);
+                    }
+                }
+                else if (activity.Kind == AgentActivityKind.Started)
+                {
+                    _thinkingSince = activity.AtUtc;
                 }
 
                 if (activity.FilePath is { Length: > 0 } file && _fileSet.Count < MaxFilesPerSession && _fileSet.Add(file))
@@ -307,6 +354,52 @@ public sealed class InMemoryAgentProgressStore(TimeProvider? time = null) : IAge
             }
         }
 
+        public void ToolsFinished(IReadOnlyCollection<string> toolUseIds, DateTime atUtc)
+        {
+            ArgumentNullException.ThrowIfNull(toolUseIds);
+            var changed = false;
+            lock (_gate)
+            {
+                if (_finished is not null)
+                {
+                    return;
+                }
+
+                foreach (var id in toolUseIds)
+                {
+                    if (!_finishedTools.Add(id))
+                    {
+                        continue; // the same result read from the second source
+                    }
+
+                    changed = true;
+                    _running.Remove(id);
+                    _thinkingSince = atUtc > _thinkingSince ? atUtc : _thinkingSince;
+                    _last = atUtc > _last ? atUtc : _last;
+                }
+
+                if (_finishedTools.Count > MaxRememberedKeys)
+                {
+                    _finishedTools.Clear(); // only matters for duplicates, which arrive within seconds
+                }
+            }
+
+            if (changed)
+            {
+                store.Changed(start.RunId);
+            }
+        }
+
+        public void ReadingSessionLog()
+        {
+            lock (_gate)
+            {
+                _readingLog = true;
+            }
+
+            store.Changed(start.RunId);
+        }
+
         public void Complete(bool succeeded, string summary)
         {
             lock (_gate)
@@ -316,6 +409,7 @@ public sealed class InMemoryAgentProgressStore(TimeProvider? time = null) : IAge
                     return;
                 }
 
+                _running.Clear();
                 var now = store.Now;
                 Append(new AgentActivity(now, AgentActivityKind.Finished, summary));
                 _finished = now;
@@ -346,14 +440,39 @@ public sealed class InMemoryAgentProgressStore(TimeProvider? time = null) : IAge
                     TotalActivities = _total,
                     Model = _model,
                     SessionId = _sessionId,
-                    Recent = [.. _recent],
+                    Recent = [.. _recent.OrderBy(a => a.AtUtc)], // steps from the session log can arrive a little out of order
                     FilesEdited = [.. _files],
                     Todos = _todos,
+                    Running = [.. _running.Values.OrderBy(r => r.StartedUtc)],
+                    ThinkingSinceUtc = _thinkingSince,
+                    ReadingSessionLog = _readingLog,
                     WorkingDirectory = start.WorkingDirectory,
                     BaselineCommit = start.BaselineCommit,
                     DirtyAtStart = start.DirtyAtStart ?? [],
                 };
             }
+        }
+
+        /// <summary>False for a step already seen under the same key (read from the CLI's output and from its session log).</summary>
+        private bool FirstTime(string? key)
+        {
+            if (key is null)
+            {
+                return true;
+            }
+
+            if (!_seen.Add(key))
+            {
+                return false;
+            }
+
+            _seenOrder.Enqueue(key);
+            while (_seenOrder.Count > MaxRememberedKeys)
+            {
+                _seen.Remove(_seenOrder.Dequeue());
+            }
+
+            return true;
         }
 
         private void Append(AgentActivity activity)
@@ -398,6 +517,14 @@ public sealed class NullAgentProgressStore : IAgentProgressStore
         }
 
         public void SetTodos(IReadOnlyList<AgentTodo> todos)
+        {
+        }
+
+        public void ToolsFinished(IReadOnlyCollection<string> toolUseIds, DateTime atUtc)
+        {
+        }
+
+        public void ReadingSessionLog()
         {
         }
 

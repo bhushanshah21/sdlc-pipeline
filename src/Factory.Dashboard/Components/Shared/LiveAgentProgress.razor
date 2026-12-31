@@ -1,3 +1,4 @@
+@using System.Diagnostics
 @using Factory.Orchestrator.Agents
 @implements IAsyncDisposable
 @inject IAgentProgressStore Progress
@@ -16,8 +17,8 @@
             }
         </MudStack>
         <MudText Typo="Typo.caption" HtmlTag="div" Class="mb-3">
-            Updates while the agent works. Steps come from the Claude CLI; changed files come from git in the project folder,
-            compared with the commit the agent started on.
+            Updates as each step happens. Steps come from the Claude CLI@(_sessions.Any(x => x.ReadingSessionLog) ? " and its session log" : "");
+            changed files come from git in the project folder, compared with the commit the agent started on.
         </MudText>
 
         @if (_sessions.Count == 0)
@@ -29,7 +30,9 @@
         {
             var now = Now;
             var steps = session.Recent.Reverse().ToList();
-            _git.TryGetValue(session.SessionKey, out var tree);
+            var running = session.Running.ToDictionary(r => r.ToolUseId, StringComparer.Ordinal);
+            _git.TryGetValue(session.SessionKey, out var git);
+            var tree = git.Report;
             <section class="live-session mb-4" aria-label="@($"{session.AgentName}, {(session.IsActive ? "running" : "finished")}")">
                 <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="2" Class="mb-1">
                     <MudText Typo="Typo.subtitle1" HtmlTag="h3"><strong>@session.AgentName</strong></MudText>
@@ -55,16 +58,21 @@
                     }
                 </MudStack>
 
-                @if (session.IsActive && now - session.LastActivityUtc > QuietWarning)
+                @if (session.IsActive)
                 {
-                    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
-                        No new step for @Duration(now - session.LastActivityUtc). The agent may be thinking or waiting for a long command such as a build.
-                    </MudAlert>
+                    <MudText Typo="Typo.body2" Class="mb-2 live-now">
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" Style="width:14px;height:14px" aria-hidden="true" />
+                        Now: @LiveProgressScheduling.NowLine(session, now)
+                    </MudText>
+                    @* Read out when the step changes, not every second as the timer counts. *@
+                    <span class="visually-hidden" aria-live="polite">@(session.Running.Count > 0 ? session.Running[^1].Summary : "Thinking about the next step")</span>
                 }
 
-                @if (session.IsActive && steps.FirstOrDefault() is { } latest)
+                @if (session.IsActive && session.Running.Count == 0 && now - session.ThinkingSinceUtc > QuietWarning)
                 {
-                    <MudText Typo="Typo.body2" Class="mb-2" aria-live="polite">Now: @latest.Summary</MudText>
+                    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+                        No new step for @Duration(now - session.ThinkingSinceUtc), and no command is running. The agent may be working out a long answer.
+                    </MudAlert>
                 }
 
                 <MudGrid Spacing="3">
@@ -95,9 +103,13 @@
                         <ol class="step-list" reversed>
                             @foreach (var step in _expanded.Contains(session.SessionKey) ? steps : steps.Take(RecentSteps))
                             {
-                                <li class="@StepClass(step.Kind)">
+                                <li class="@StepClass(step, running)">
                                     <span class="step-time">@step.AtUtc.ToLocalTime().ToString("HH:mm:ss")</span>
                                     <span>@step.Summary</span>
+                                    @if (step.ToolUseId is { } runningId && running.TryGetValue(runningId, out var run))
+                                    {
+                                        <MudText Typo="Typo.caption" HtmlTag="span" Class="ml-1">(running for @Duration(now - run.StartedUtc))</MudText>
+                                    }
                                 </li>
                             }
                         </ol>
@@ -120,6 +132,10 @@
                             @if (tree.Branch is not null)
                             {
                                 <MudText Typo="Typo.caption" HtmlTag="div">On branch <code>@tree.Branch</code>@(session.BaselineCommit is { Length: >= 8 } sha ? $", since commit {sha[..8]}" : "")</MudText>
+                            }
+                            @if (session.IsActive && now - git.At > LiveProgressScheduling.GitEvery * 2)
+                            {
+                                <MudText Typo="Typo.caption" HtmlTag="div">Checked @Duration(now - git.At) ago (git is slow in this folder right now).</MudText>
                             }
                             @if (tree.Files.Count == 0)
                             {
@@ -172,7 +188,7 @@
 
         @if (_sessions.Count > Visible.Count)
         {
-            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => _showEarlier = !_showEarlier)" aria-expanded="@_showEarlier.ToString().ToLowerInvariant()">
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ToggleEarlier" aria-expanded="@_showEarlier.ToString().ToLowerInvariant()">
                 @(_showEarlier ? "Hide earlier agents" : $"Show earlier agents ({_sessions.Count - Visible.Count})")
             </MudButton>
         }
@@ -181,8 +197,8 @@
 
 @code {
     private const int RecentSteps = 12;
+    private static readonly TimeSpan RenderDelay = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan GitEvery = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan QuietWarning = TimeSpan.FromMinutes(2);
 
     [Parameter, EditorRequired] public Guid RunId { get; set; }
@@ -190,74 +206,91 @@
     /// <summary>The run says an agent is running (shown before the first step arrives).</summary>
     [Parameter] public bool IsExecuting { get; set; }
 
+    // Read and changed only on the page's own render thread (inside InvokeAsync), so no locks are needed.
     private IReadOnlyList<AgentProgressSnapshot> _sessions = [];
-    private readonly Dictionary<Guid, WorkingTreeReport> _git = [];
+    private readonly Dictionary<Guid, (WorkingTreeReport? Report, DateTime At)> _git = [];
+    private readonly HashSet<Guid> _readAfterFinishing = [];
     private readonly HashSet<Guid> _expanded = [];
     private readonly CancellationTokenSource _stop = new();
+    private readonly SemaphoreSlim _gitWake = new(0, 1);
     private CancellationToken _token;
-    private DateTime _lastGit = DateTime.MinValue;
-    private int _changed;
+    private CoalescingTrigger? _render;
+    private string _activeKeys = "";
     private bool _showEarlier;
 
     private DateTime Now => Time.GetUtcNow().UtcDateTime;
 
     /// <summary>Running agents and the newest finished one; the rest behind "Show earlier agents".</summary>
-    private IReadOnlyList<AgentProgressSnapshot> Visible
-    {
-        get
-        {
-            if (_showEarlier)
-            {
-                return _sessions;
-            }
+    private IReadOnlyList<AgentProgressSnapshot> Visible => VisibleOf(_sessions);
 
-            var active = _sessions.Where(s => s.IsActive).ToList();
-            return active.Count > 0 ? active : _sessions.Take(1).ToList();
+    private IReadOnlyList<AgentProgressSnapshot> VisibleOf(IReadOnlyList<AgentProgressSnapshot> sessions)
+    {
+        if (_showEarlier)
+        {
+            return sessions;
         }
+
+        var active = sessions.Where(s => s.IsActive).ToList();
+        return active.Count > 0 ? active : sessions.Take(1).ToList();
     }
 
     protected override void OnInitialized()
     {
         _token = _stop.Token;
+        _render = new CoalescingTrigger(RenderDelay, () => InvokeAsync(Refresh), _token);
         Progress.ProgressChanged += OnProgressChanged;
         _sessions = Progress.ForRun(RunId);
+        _activeKeys = ActiveKeys(_sessions);
     }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    protected override void OnAfterRender(bool firstRender)
     {
         if (firstRender && RendererInfo.IsInteractive)
         {
-            await RefreshGitAsync(includeFinished: true);
-            StateHasChanged();
-            _ = LoopAsync();
+            // Steps render as they arrive (pushed by the store); a clock keeps the "running for" times moving; git is read
+            // on its own schedule and never holds up a step.
+            _ = ClockAsync();
+            _ = GitLoopAsync();
         }
     }
 
-    /// <summary>Re-renders once a second at most (steps can arrive many times a second) and asks git every few seconds.</summary>
-    private async Task LoopAsync()
+    /// <summary>A step arrived (on the agent's output thread): render soon, once for any burst of steps.</summary>
+    private void OnProgressChanged(object? sender, Guid runId)
+    {
+        if (runId == RunId)
+        {
+            _render?.Request();
+        }
+    }
+
+    private void Refresh()
+    {
+        _sessions = Progress.ForRun(RunId);
+        var keys = ActiveKeys(_sessions);
+        if (!string.Equals(keys, _activeKeys, StringComparison.Ordinal))
+        {
+            _activeKeys = keys;
+            WakeGit(); // an agent started or finished: read git now rather than at the next turn
+        }
+
+        StateHasChanged();
+    }
+
+    private static string ActiveKeys(IReadOnlyList<AgentProgressSnapshot> sessions) =>
+        string.Join(',', sessions.Where(s => s.IsActive).Select(s => s.SessionKey));
+
+    /// <summary>Once a second while an agent runs, so the "running for" and "thinking" times count up.</summary>
+    private async Task ClockAsync()
     {
         using var timer = new PeriodicTimer(Tick);
         try
         {
             while (await timer.WaitForNextTickAsync(_token))
             {
-                var changed = Interlocked.Exchange(ref _changed, 0) == 1;
-                var active = _sessions.Any(s => s.IsActive);
-                if (!changed && !active)
+                if (_sessions.Any(s => s.IsActive) || IsExecuting)
                 {
-                    continue;
+                    await InvokeAsync(Refresh);
                 }
-
-                await InvokeAsync(async () =>
-                {
-                    _sessions = Progress.ForRun(RunId);
-                    if (Now - _lastGit >= GitEvery)
-                    {
-                        await RefreshGitAsync(includeFinished: changed);
-                    }
-
-                    StateHasChanged();
-                });
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
@@ -266,21 +299,74 @@
         }
     }
 
-    private async Task RefreshGitAsync(bool includeFinished)
+    /// <summary>
+    /// Asks git about the shown agents, one read at a time and never more often than <see cref="LiveProgressScheduling.NextGitDelay"/>
+    /// allows: a slow git (a large repository during a test run) only makes the file list older, never the steps.
+    /// </summary>
+    private async Task GitLoopAsync()
     {
-        _lastGit = Now;
-        foreach (var session in _sessions.Where(s => s.WorkingDirectory is not null && (s.IsActive || includeFinished || !_git.ContainsKey(s.SessionKey))))
+        try
         {
-            _git[session.SessionKey] = await WorkingTree.ReadAsync(session.WorkingDirectory!, session.BaselineCommit, session.DirtyAtStart, _token);
+            while (!_token.IsCancellationRequested)
+            {
+                IReadOnlyList<AgentProgressSnapshot> due = [];
+                await InvokeAsync(() => due = LiveProgressScheduling.GitDue(Visible, _readAfterFinishing));
+                var took = Stopwatch.StartNew();
+                foreach (var session in due)
+                {
+                    WorkingTreeReport report;
+                    try
+                    {
+                        report = await WorkingTree.ReadAsync(session.WorkingDirectory!, session.BaselineCommit, session.DirtyAtStart, _token);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException and not ObjectDisposedException)
+                    {
+                        report = WorkingTreeReport.Unavailable($"Could not read git: {ex.Message}");
+                    }
+
+                    var key = session.SessionKey;
+                    var finished = !session.IsActive;
+                    await InvokeAsync(() =>
+                    {
+                        _git[key] = (report, Now);
+                        if (finished)
+                        {
+                            _readAfterFinishing.Add(key);
+                        }
+
+                        _render?.Request();
+                    });
+                }
+
+                var wait = due.Any(s => s.IsActive) ? LiveProgressScheduling.NextGitDelay(took.Elapsed) : Timeout.InfiniteTimeSpan;
+                await _gitWake.WaitAsync(wait, _token);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            // Page closed.
         }
     }
 
-    private void OnProgressChanged(object? sender, Guid runId)
+    private void WakeGit()
     {
-        if (runId == RunId)
+        try
         {
-            Interlocked.Exchange(ref _changed, 1);
+            if (_gitWake.CurrentCount == 0)
+            {
+                _gitWake.Release();
+            }
         }
+        catch (Exception ex) when (ex is SemaphoreFullException or ObjectDisposedException)
+        {
+            // Already woken, or the page closed.
+        }
+    }
+
+    private void ToggleEarlier()
+    {
+        _showEarlier = !_showEarlier;
+        WakeGit(); // earlier agents' files are read once they are shown
     }
 
     private void Toggle(Guid key)
@@ -290,6 +376,9 @@
             _expanded.Add(key);
         }
     }
+
+    private static string StepClass(AgentActivity step, IReadOnlyDictionary<string, RunningStep> running) =>
+        step.ToolUseId is { } id && running.ContainsKey(id) ? "step-running" : StepClass(step.Kind);
 
     private static string StepClass(AgentActivityKind kind) => kind switch
     {
@@ -302,22 +391,13 @@
     private static string Lines(WorkingTreeFile file) =>
         file.Added is null && file.Deleted is null ? "" : $"+{file.Added ?? 0} −{file.Deleted ?? 0}";
 
-    internal static string Duration(TimeSpan span)
-    {
-        if (span < TimeSpan.Zero)
-        {
-            span = TimeSpan.Zero;
-        }
-
-        return span.TotalSeconds < 60 ? $"{(int)span.TotalSeconds}s"
-            : span.TotalMinutes < 60 ? $"{(int)span.TotalMinutes}m {span.Seconds:00}s"
-            : $"{(int)span.TotalHours}h {span.Minutes:00}m";
-    }
+    internal static string Duration(TimeSpan span) => LiveProgressScheduling.Duration(span);
 
     public async ValueTask DisposeAsync()
     {
         Progress.ProgressChanged -= OnProgressChanged;
         await _stop.CancelAsync();
         _stop.Dispose();
+        _gitWake.Dispose();
     }
 }

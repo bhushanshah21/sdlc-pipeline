@@ -414,10 +414,13 @@ nothing is dropped. Runs from before Step 4 have no project and keep reading the
 
 The run page's **Live progress** panel shows, for each agent that is running (each of the three reviewers gets its own block):
 
+- **Now:** the command the agent is waiting on and how long it has been running ("Run: dotnet test (running for
+  4m 12s)"), or "Thinking about the next step" with how long since the last result came back. It counts up every
+  second, so a long build or test run no longer looks like a stuck page.
 - **Recent steps:** each file read or edited, each command run, short messages and failed tool calls, newest first,
-  with how long the agent has been running, how many tool calls it made and how long ago the last step was.
-  Tool output and file contents are never shown or kept. A note appears when no new step has come for 2 minutes
-  (usually a long build or test run).
+  with how long the agent has been running, how many tool calls it made and how long ago the last step was. A step
+  that is still running is marked. Tool output and file contents are never shown or kept. A note appears when no
+  command is running and no new step has come for 2 minutes.
 - **The agent's to-do list,** when it keeps one (its TodoWrite tool), with how many items are done.
 - **Files changed:** what git reports in the project folder since the commit the agent started on, committed or not,
   with added and removed lines, and new files git does not track yet. Files that already had uncommitted changes
@@ -427,10 +430,22 @@ The run page's **Live progress** panel shows, for each agent that is running (ea
 How it works: the runner starts the CLI with `--output-format stream-json --verbose` (print mode refuses
 stream-json without `--verbose`) and reads its output line by line. Each line becomes a short step in an in-memory
 store; only the final `result` line is kept, and it is parsed and schema-validated exactly as before. If the result
-line has no `structured_output`, the artifact from the agent's `StructuredOutput` tool call is used. Before each agent
-starts, the runner records `git rev-parse HEAD` and the files that are already dirty; the dashboard runs
-`git status`, `git diff --name-status` and `git diff --numstat` against that commit every 5 seconds while the agent runs and the page is
-open (read only, with `GIT_OPTIONAL_LOCKS=0` so it never holds the index lock the agent needs).
+line has no `structured_output`, the artifact from the agent's `StructuredOutput` tool call is used. A tool call
+shows as running from its `tool_use` until its `tool_result` arrives.
+
+The runner also follows the CLI's own session log (`<config>/projects/<folder>/<session id>.jsonl`, found by the
+session id from the first output line), read only, every half second. The CLI writes each step there the moment it
+happens, with its time, so steps reach the page even when the CLI's output reaches the factory in late chunks. A step
+read from both places is kept once, with the session log's time. Turn this off with `Factory:Claude:ReadSessionLog`
+`false`; set `Factory:Claude:ConfigDirectory` if the CLI does not use `CLAUDE_CONFIG_DIR` or `~/.claude`.
+
+The page shows a new step within about a fifth of a second: the store tells the page, which renders once for a burst
+of steps. Git never holds that up. Before each agent starts, the runner records `git rev-parse HEAD` and the files
+that are already dirty; the page then asks git about the agents it shows, separately from the steps: `git status -b`
+and one `git diff --raw --numstat` against that commit (read only, with `GIT_OPTIONAL_LOCKS=0` so it never holds the
+index lock the agent needs). It waits at least 5 seconds between reads, and three times as long as the last read took
+when git is slow (at most a minute), and says when the file list is older than 10 seconds. Open tabs share one read.
+A finished agent is read once.
 
 The panel keeps the last 12 agents of a run (the finished ones behind **Show earlier agents**) until the dashboard
 restarts. A timed-out agent's error names its last step. To go back to the single JSON result (nothing shows until
@@ -502,6 +517,8 @@ The `AddDesignStage` migration adds four columns to `factory.WorkflowRuns` (`Des
 | `Claude:ExecutablePath` | `claude` | Use `claude.cmd` / full path on Windows if needed |
 | `Claude:TimeoutSeconds` | `900` | Per agent call |
 | `Claude:LiveProgress` | `true` | Stream each agent's steps to the run page (`stream-json`); `false` waits for the single JSON result |
+| `Claude:ReadSessionLog` | `true` | With live progress, also read steps from the CLI's session log, so they show even when its output is late |
+| `Claude:ConfigDirectory` | empty | The CLI's config folder, only to find session logs; empty uses `CLAUDE_CONFIG_DIR`, then `~/.claude` |
 | `Claude:SchemaRetryCount` | `1` | Re-prompts after a schema violation |
 | `Claude:Model`, `Claude:PermissionMode`, `Claude:MaxTurns`, `Claude:ExtraArguments` | empty | Passed through to the CLI |
 | `Claude:Agents:<name>` | see appsettings | Per-agent `PermissionMode`, `AllowedTools`, `MaxTurns`, `TimeoutSeconds` |

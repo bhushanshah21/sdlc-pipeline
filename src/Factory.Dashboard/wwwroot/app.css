@@ -205,6 +205,15 @@ a:focus-visible, button:focus-visible, [tabindex]:focus-visible {
     font-weight: 600;
 }
 
+.step-list .step-running {
+    font-weight: 600;
+}
+
+.live-now {
+    display: flex;
+    align-items: center;
+}
+
 .todo-list li {
     display: flex;
     gap: 6px;

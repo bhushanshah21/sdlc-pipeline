@@ -30,6 +30,14 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
     private readonly IAgentProgressStore _progress;
     private readonly IWorkingTreeChanges? _workingTree;
     private readonly TimeProvider _time;
+    private TimeSpan _sessionLogPoll = ClaudeSessionLogTail.DefaultPollInterval;
+
+    /// <summary>How often the session log is read; tests shorten it.</summary>
+    internal TimeSpan SessionLogPollInterval
+    {
+        get => _sessionLogPoll;
+        init => _sessionLogPoll = value;
+    }
 
     public ClaudeAgentRunner(
         IProcessRunner processRunner,
@@ -141,6 +149,18 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
                 OnStandardOutputLine = _options.LiveProgress ? line => OnStreamLine(line, paths.WorkspaceDirectory, session, stream) : null,
             };
 
+            // The CLI's own session log gets each step as it happens; its output can reach us in late chunks on some systems.
+            await using var log = _options.LiveProgress && _options.ReadSessionLog
+                ? new ClaudeSessionLogTail(
+                    ClaudeSessionLogTail.ProjectsDirectoryFor(_options.ConfigDirectory, spec.Environment),
+                    () => stream.SessionId,
+                    line => OnLogLine(line, paths.WorkspaceDirectory, session, stream),
+                    _ => session.ReadingSessionLog(),
+                    _sessionLogPoll,
+                    _time)
+                : null;
+            log?.Start();
+
             ProcessResult process;
             try
             {
@@ -151,6 +171,11 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
                 return Fail(AgentFailureKind.ProcessFailed,
                     $"Could not start '{_options.ExecutablePath}'. Is the Claude Code CLI installed and on PATH? {ex.Message}",
                     total.Elapsed, usage, attempt, null, null);
+            }
+
+            if (log is not null)
+            {
+                await log.StopAsync().ConfigureAwait(false);
             }
 
             var raw = Truncate(process.StandardOutput + (process.StandardError.Length > 0 ? "\n--- stderr ---\n" + process.StandardError : ""));
@@ -230,16 +255,35 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
         if (parsed.Model is not null || parsed.SessionId is not null)
         {
             session.SetSession(parsed.Model, parsed.SessionId);
-        }
-
-        if (parsed.Todos is not null)
-        {
-            session.SetTodos(parsed.Todos);
+            stream.SessionId ??= parsed.SessionId;
         }
 
         if (parsed.StructuredOutputJson is not null)
         {
             stream.StructuredOutputJson = parsed.StructuredOutputJson;
+        }
+
+        Apply(parsed, session, stream);
+
+        // Keep the result line (what --output-format json would print) and anything that is not JSON, such as a crash message.
+        return !parsed.IsJson || parsed.IsResult;
+    }
+
+    /// <summary>One entry of the CLI's session log: the same steps as the stream, kept once (the store drops the second copy).</summary>
+    private void OnLogLine(string line, string workingDirectory, IAgentProgressSession session, StreamState stream)
+    {
+        var parsed = ClaudeStreamParser.Parse(line, workingDirectory, Now);
+        if (!parsed.IsResult)
+        {
+            Apply(parsed, session, stream);
+        }
+    }
+
+    private void Apply(ClaudeStreamLine parsed, IAgentProgressSession session, StreamState stream)
+    {
+        if (parsed.Todos is not null && stream.FirstTodoList(parsed.Activities.FirstOrDefault(a => a.Tool == "TodoWrite")?.Key))
+        {
+            session.SetTodos(parsed.Todos);
         }
 
         foreach (var activity in parsed.Activities)
@@ -248,8 +292,10 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
             stream.LastStep = activity.Summary;
         }
 
-        // Keep the result line (what --output-format json would print) and anything that is not JSON, such as a crash message.
-        return !parsed.IsJson || parsed.IsResult;
+        if (parsed.FinishedToolUseIds.Count > 0)
+        {
+            session.ToolsFinished(parsed.FinishedToolUseIds, parsed.AtUtc == default ? Now : parsed.AtUtc);
+        }
     }
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
@@ -257,8 +303,28 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
     /// <summary>Written by the process's output thread, read after it exits.</summary>
     private sealed class StreamState
     {
+        private readonly HashSet<string> _todoLists = new(StringComparer.Ordinal);
+
         public volatile string? StructuredOutputJson;
         public volatile string? LastStep;
+        public volatile string? SessionId;
+
+        /// <summary>
+        /// A to-do list arrives from the stream and again from the session log: apply each one once, so a copy that comes
+        /// late does not put back an older list.
+        /// </summary>
+        public bool FirstTodoList(string? key)
+        {
+            if (key is null)
+            {
+                return true;
+            }
+
+            lock (_todoLists)
+            {
+                return _todoLists.Add(key);
+            }
+        }
     }
 
     /// <summary>The exact CLI arguments, exposed for tests and for the README.</summary>

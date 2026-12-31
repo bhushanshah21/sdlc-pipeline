@@ -25,6 +25,7 @@ public sealed class LiveProgressTests : IDisposable
     public LiveProgressTests()
     {
         _paths = new FactoryPaths(_root.Path, _options);
+        _options.Claude.ConfigDirectory = _root.Combine("claude-config"); // never this machine's real ~/.claude
         _root.Write(".claude/agents/developer.md", "---\nname: developer\n---\n");
     }
 
@@ -501,12 +502,24 @@ public sealed class LiveProgressTests : IDisposable
              ("d.cs", FileChangeKind.Deleted, false), ("e.cs", FileChangeKind.Added, false)],
             status);
 
-        Assert.Equal([(FileChangeKind.Modified, "a.cs"), (FileChangeKind.Added, "b c.cs"), (FileChangeKind.Deleted, "d.cs")],
-            GitWorkingTreeChanges.ParseNameStatus("M\0a.cs\0A\0b c.cs\0D\0d.cs\0"));
-
-        var counts = GitWorkingTreeChanges.ParseNumstat("3\t1\ta.cs\0-\t-\timage.png\0");
+        // git diff --raw --numstat -z: the kinds first, then the line counts, in one call.
+        var (kinds, counts) = GitWorkingTreeChanges.ParseRawNumstat(
+            ":100644 100644 7898192 0000000 M\0a.cs\0:000000 100644 0000000 bca70f3 A\0b c.cs\0:100644 000000 6178079 0000000 D\0d.cs\0" +
+            ":100644 100644 bdc955b 0000000 M\0image.png\0" +
+            "3\t1\ta.cs\0" + "1\t0\tb c.cs\0" + "0\t1\td.cs\0" + "-\t-\timage.png\0");
+        Assert.Equal([(FileChangeKind.Modified, "a.cs"), (FileChangeKind.Added, "b c.cs"), (FileChangeKind.Deleted, "d.cs"), (FileChangeKind.Modified, "image.png")],
+            kinds);
         Assert.Equal((3, 1), counts["a.cs"]);
+        Assert.Equal((1, 0), counts["b c.cs"]);
         Assert.Equal((null, null), counts["image.png"]);
+
+        // git status -b: the branch line is read for the branch and is not a changed file.
+        Assert.Equal("feat/FEAT-001", GitWorkingTreeChanges.ParseBranch("## feat/FEAT-001...origin/feat/FEAT-001 [ahead 2]\0 M a.cs\0"));
+        Assert.Equal("main", GitWorkingTreeChanges.ParseBranch("## main\0"));
+        Assert.Equal("main", GitWorkingTreeChanges.ParseBranch("## No commits yet on main\0"));
+        Assert.Equal("HEAD", GitWorkingTreeChanges.ParseBranch("## HEAD (no branch)\0"));
+        Assert.Null(GitWorkingTreeChanges.ParseBranch(" M a.cs\0"));
+        Assert.Equal([("a.cs", FileChangeKind.Modified, false)], GitWorkingTreeChanges.ParseStatus("## main\0 M a.cs\0"));
     }
 
     private static async Task<bool> GitAvailableAsync(ProcessRunner git)

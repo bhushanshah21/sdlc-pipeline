@@ -95,14 +95,16 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
         session.SetTodos([new("Add the region filter", "completed"), new("Write the tests", "in_progress"), new("Run the build", "pending")]);
         session.Report(new(DateTime.UtcNow, Factory.Orchestrator.Agents.AgentActivityKind.Tool, "Edit SampleApp/Components/Pages/Sales.razor", "Edit",
             "SampleApp/Components/Pages/Sales.razor"));
-        session.Report(new(DateTime.UtcNow, Factory.Orchestrator.Agents.AgentActivityKind.Tool, "Run: dotnet test --nologo", "Bash"));
+        session.Report(new(DateTime.UtcNow.AddMinutes(-4), Factory.Orchestrator.Agents.AgentActivityKind.Tool, "Run: dotnet test --nologo", "Bash",
+            ToolUseId: "toolu_test"));
         using var client = _factory.CreateClient();
 
         var html = await client.GetStringAsync($"/runs/{runId}");
 
         Assert.Contains("Running for", html, StringComparison.Ordinal);
         Assert.Contains("attempt 2", html, StringComparison.Ordinal);
-        Assert.Contains("Now: Run: dotnet test --nologo", html, StringComparison.Ordinal);
+        Assert.Contains("Now: Run: dotnet test --nologo (running for 4m", html, StringComparison.Ordinal);
+        Assert.Contains("step-running", html, StringComparison.Ordinal);
         Assert.Contains("1 of 3 done", html, StringComparison.Ordinal);
         Assert.Contains("2 tool calls", html, StringComparison.Ordinal);
         Assert.Contains("SampleApp/Components/Pages/Sales.razor", html, StringComparison.Ordinal);
