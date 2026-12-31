@@ -19,7 +19,8 @@ public sealed record RunSummary(
     DateTime UpdatedUtc,
     Guid? ProjectId = null,
     string? ProjectName = null,
-    string? PullRequestUrl = null);
+    string? PullRequestUrl = null,
+    bool IsPaused = false);
 
 /// <summary>Read-only queries for the dashboard (no tracking).</summary>
 public sealed class WorkflowQueries(IDbContextFactory<FactoryDbContext> dbFactory)
@@ -37,7 +38,7 @@ public sealed class WorkflowQueries(IDbContextFactory<FactoryDbContext> dbFactor
             .Take(take)
             .Select(r => new RunSummary(r.Id, r.ItemId, r.ItemTitle, r.ItemType, r.ItemPriority, r.Stage, r.FailedAtStage,
                 r.IsExecuting, r.DevAttempts, r.ReviewCycles, r.LastError, r.UpdatedUtc, r.ProjectId, r.Project != null ? r.Project.Name : null,
-                r.PullRequestUrl))
+                r.PullRequestUrl, r.IsPaused))
             .ToListAsync(cancellationToken).ConfigureAwait(false);
     }
 

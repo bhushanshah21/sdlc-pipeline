@@ -30,6 +30,8 @@ the PR the **Memory Curator** agent distils the run into `06_curated_memory.json
 Rework limits: **3 dev attempts** per review cycle (failed build or tests, schema violation, failed orchestrator
 verification, or QA failure, each retried with the error trace), **2 review cycles** (any Critical review finding,
 or PR rejection). Any failed or interrupted run can be resumed from a stage with `ResumeFromStepAsync(runId, stage)`.
+A run in an agent stage can be **stopped** from its page (or all at once from the pipeline board); it waits, paused,
+until someone presses **Resume**. After a restart, runs that were in an agent stage wait for Resume too.
 
 ## Repository layout
 
@@ -494,6 +496,7 @@ The `AddDesignStage` migration adds four columns to `factory.WorkflowRuns` (`Des
 | `PullRequests:GitExecutablePath`, `PullRequests:GhExecutablePath`, `PullRequests:TimeoutSeconds` | `git`, `gh`, `120` | Tools and timeout for pushing and `gh pr` |
 | `WatchBacklog` | `true` | FileSystemWatcher refreshes the dashboard when a project's `backlog/*.md` files change |
 | `MaxConcurrentRuns` | `2` | Runs executed in parallel by the background worker |
+| `AutoResumeInterruptedRuns` | `false` | `false`: runs that were in an agent stage (running or queued) when the factory stopped are paused and wait for **Resume**. `true`: they start again from their last checkpoint on start (the old behaviour). Runs someone stopped stay paused either way |
 | `ApplyMigrationsOnStartup` | `false` (`true` in Development) | Apply EF Core migrations at start |
 | `Claude:Mode` | `Cli` | `Cli` or `Simulated` |
 | `Claude:ExecutablePath` | `claude` | Use `claude.cmd` / full path on Windows if needed |
@@ -522,8 +525,18 @@ The `AddDesignStage` migration adds four columns to `factory.WorkflowRuns` (`Des
 
 - Each agent stage is a checkpoint: before an agent starts, the run is saved with `IsExecuting = true`;
   afterwards the artifact, step log and next stage are saved together.
-- If the process stops mid-stage, the worker calls `RecoverInterruptedRunsAsync` on the next start and resumes
-  each run at its saved stage, without repeating earlier agents.
+- If the process stops mid-stage (Ctrl+C, a crash, a reboot), the worker calls `RecoverInterruptedRunsAsync` on the
+  next start. By default it **pauses** every run that was in an agent stage, running or still queued, and logs why;
+  nothing starts until someone presses **Resume** on the run page or **Resume N paused** on the pipeline board. Set
+  `Factory:AutoResumeInterruptedRuns=true` to queue them again on start instead. Either way a run resumes at its saved
+  stage, without repeating earlier agents.
+- **Stop** (run page) ends the running agent and every process it started (`Process.Kill(entireProcessTree)`: the
+  Claude CLI, a build, a test run, a dev server). The stopped attempt is not counted as a failure and uses no retry:
+  nothing from it is saved, so Resume runs the same stage again with the same attempt number. Files the agent already
+  changed in the project's working tree stay as they are. A queued run that is stopped is paused before it starts.
+  Runs waiting at an approval gate cannot be stopped (approve or reject them).
+- **Stop all runs** on the pipeline board is the kill switch: it stops every run in an agent stage in every project,
+  after you confirm. The step log records who stopped a run and why (`Paused`), and who resumed it (`Resumed`).
 - `ResumeFromStepAsync(runId, stage)` (the **Resume from &lt;stage&gt;** buttons) restarts a failed run at any stage
   whose input artifacts exist; resuming Developing after 3 failed attempts grants a fresh set of attempts.
 - Rows carry an optimistic concurrency token, so two people approving at once cannot both win.

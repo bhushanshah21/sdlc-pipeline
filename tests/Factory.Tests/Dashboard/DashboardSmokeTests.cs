@@ -109,6 +109,47 @@ public sealed class DashboardSmokeTests : IClassFixture<DashboardSmokeTests.Dash
     }
 
     [Fact]
+    public async Task RunDetailPage_OffersStopWhileAnAgentStageRuns_AndResumeOncePaused_AndThePipelineShowsTheKillSwitch()
+    {
+        var projectId = await _factory.ProjectIdAsync();
+        var running = Guid.NewGuid();
+        var paused = Guid.NewGuid();
+        await using (var db = await _factory.Services.GetRequiredService<IDbContextFactory<FactoryDbContext>>().CreateDbContextAsync())
+        {
+            db.Runs.Add(new WorkflowRun
+            {
+                Id = running, ProjectId = projectId, ItemId = "FEAT-906", ItemTitle = "Stop me", Source = "markdown", CreatedBy = "t",
+                CreatedUtc = DateTime.UtcNow, UpdatedUtc = DateTime.UtcNow, Stage = WorkflowStage.Developing, IsExecuting = true,
+            });
+            db.Runs.Add(new WorkflowRun
+            {
+                Id = paused, ProjectId = projectId, ItemId = "FEAT-907", ItemTitle = "Paused after restart", Source = "markdown", CreatedBy = "t",
+                CreatedUtc = DateTime.UtcNow, UpdatedUtc = DateTime.UtcNow, Stage = WorkflowStage.QaTesting, IsPaused = true, PausedBy = "system",
+                PausedUtc = DateTime.UtcNow, PauseReason = "The factory restarted while this run was in QA Testing.",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = _factory.CreateClient();
+
+        var runningHtml = await client.GetStringAsync($"/runs/{running}");
+        Assert.Contains("Ends the running agent and its child processes", runningHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-testid=\"paused-banner\"", runningHtml, StringComparison.Ordinal);
+
+        var pausedHtml = await client.GetStringAsync($"/runs/{paused}");
+        Assert.Contains("Paused in QA Testing", pausedHtml, StringComparison.Ordinal);
+        Assert.Contains("The factory restarted while this run was in QA Testing.", pausedHtml, StringComparison.Ordinal);
+        Assert.Contains("Resume QA Testing", pausedHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Ends the running agent", pausedHtml, StringComparison.Ordinal);
+
+        var board = await client.GetStringAsync("/pipeline");
+        Assert.Contains("Stop all runs", board, StringComparison.Ordinal);
+        Assert.Contains("data-testid=\"resume-all\"", board, StringComparison.Ordinal);
+        Assert.Matches(@"Resume \d+ paused", board);
+        Assert.Contains(">Paused<", board, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task RunDetailPage_AtPrGate_ShowsFindingsSeverityBadgesCountersAndCompleteButton()
     {
         var engine = _factory.Services.GetRequiredService<IWorkflowEngine>();

@@ -249,12 +249,19 @@ public sealed class DesignStageTests : IDisposable
     }
 
     [Fact]
-    public async Task RunInterruptedWhileDesigning_IsRecovered()
+    public async Task RunInterruptedWhileDesigning_IsPausedAtItsCheckpoint_ThenResumes()
     {
         var id = await _h.StartAndRunToPlanApprovalAsync("FEAT-002");
         await _h.Engine.ApproveAsync(id, "lead");
+        _h.Queue.Enqueued.Clear();
 
         Assert.Equal(1, await _h.Engine.RecoverInterruptedRunsAsync());
+        Assert.Empty(_h.Queue.Enqueued);
+        var paused = await _h.GetRunAsync(id);
+        Assert.True(paused.IsPaused);
+        Assert.Equal(WorkflowStage.Designing, paused.Stage);
+
+        await _h.Engine.ResumeAsync(id, "lead");
         Assert.Contains(id, _h.Queue.Enqueued);
     }
 

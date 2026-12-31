@@ -233,6 +233,9 @@ namespace Factory.Orchestrator.Persistence.Migrations
                     b.Property<bool>("IsExecuting")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsPaused")
+                        .HasColumnType("bit");
+
                     b.Property<string>("ItemId")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -259,6 +262,17 @@ namespace Factory.Orchestrator.Persistence.Migrations
 
                     b.Property<string>("MemoryContextJson")
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("PauseReason")
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
+
+                    b.Property<string>("PausedBy")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTime?>("PausedUtc")
+                        .HasColumnType("datetime2");
 
                     b.Property<string>("PendingFeedback")
                         .HasColumnType("nvarchar(max)");

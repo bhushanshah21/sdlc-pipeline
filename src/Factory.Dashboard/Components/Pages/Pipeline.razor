@@ -4,6 +4,8 @@
 @inject IRunNotifier Notifier
 @inject Factory.Orchestrator.Projects.ProjectRegistry Registry
 @inject NavigationManager Nav
+@inject IWorkflowEngine Engine
+@inject ISnackbar Snackbar
 
 <PageTitle>Pipeline Board · Enterprise Factory</PageTitle>
 
@@ -17,6 +19,23 @@
                 <MudSelectItem T="Guid?" Value="@project.Id">@project.Name</MudSelectItem>
             }
         </MudSelect>
+        @if (_confirmStopAll)
+        {
+            <MudText Typo="Typo.body2" role="alert">Stop @StoppableCount run(s) in every project?</MudText>
+            <MudButton Variant="Variant.Filled" Color="Color.Error" Size="Size.Small" Disabled="_busy" OnClick="StopAllAsync"
+                       data-testid="confirm-stop-all">Stop them</MudButton>
+            <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="@(() => _confirmStopAll = false)">Cancel</MudButton>
+        }
+        else if (StoppableCount > 0)
+        {
+            <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small" StartIcon="@Icons.Material.Filled.StopCircle"
+                       Disabled="_busy" OnClick="@(() => _confirmStopAll = true)" data-testid="stop-all">Stop all runs</MudButton>
+        }
+        @if (PausedCount > 0)
+        {
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.PlayArrow"
+                       Disabled="_busy" OnClick="ResumeAllAsync" data-testid="resume-all">Resume @PausedCount paused</MudButton>
+        }
         <MudText Typo="Typo.caption" aria-live="polite">Updated @_lastRefresh.ToLocalTime().ToString("T")</MudText>
     </MudStack>
 </MudStack>
@@ -47,12 +66,16 @@
                                 <MudStack Row="true" Spacing="1" Wrap="Wrap.Wrap">
                                     <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Dev @run.DevAttempts/@WorkflowLimits.MaxDevAttempts</MudChip>
                                     <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Review @run.ReviewCycles/@WorkflowLimits.MaxReviewCycles</MudChip>
+                                    @if (run.IsPaused)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Icon="@Icons.Material.Filled.Pause">Paused</MudChip>
+                                    }
                                     @if (run.FailedAtStage is { } failedAt)
                                     {
                                         <MudChip T="string" Size="Size.Small" Color="Color.Error">at @failedAt.ToDisplayName()</MudChip>
                                     }
                                 </MudStack>
-                                @if (run.IsExecuting)
+                                @if (run.IsExecuting && !run.IsPaused)
                                 {
                                     <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mt-2" aria-label="Agent running" />
                                 }
@@ -75,6 +98,8 @@
 
     [SupplyParameterFromQuery(Name = "project")] public Guid? ProjectQuery { get; set; }
     private string? _error;
+    private bool _busy;
+    private bool _confirmStopAll;
     private DateTime _lastRefresh = DateTime.UtcNow;
     private PeriodicTimer? _timer;
     private readonly CancellationTokenSource _cts = new();
@@ -116,6 +141,7 @@
         try
         {
             _runs = await Queries.GetRunsAsync(_projectId);
+            _allRuns = _projectId is null ? _runs : await Queries.GetRunsAsync(null);
             _error = null;
         }
         catch (Exception ex)
@@ -124,6 +150,53 @@
         }
 
         _lastRefresh = DateTime.UtcNow;
+    }
+
+    // The kill switch works across projects, so it counts every project's runs, not only the filtered ones.
+    private IReadOnlyList<RunSummary> _allRuns = [];
+
+    private int StoppableCount => _allRuns.Count(r => r.Stage.IsAgentStage() && !r.IsPaused);
+
+    private int PausedCount => _allRuns.Count(r => r.IsPaused);
+
+    private async Task StopAllAsync()
+    {
+        _busy = true;
+        try
+        {
+            var stopped = await Engine.StopAllAsync(Environment.UserName, "Stopped with Stop all on the pipeline board.");
+            Snackbar.Add(stopped == 0 ? "Nothing was running." : $"Stopping {stopped} run(s). Running agents are being ended; press Resume to continue a run.",
+                Severity.Info);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            _confirmStopAll = false;
+            await LoadAsync();
+        }
+    }
+
+    private async Task ResumeAllAsync()
+    {
+        _busy = true;
+        try
+        {
+            var resumed = await Engine.ResumeAllPausedAsync(Environment.UserName);
+            Snackbar.Add($"Resumed {resumed} run(s).", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            await LoadAsync();
+        }
     }
 
     private async Task SelectProjectAsync(Guid? projectId)

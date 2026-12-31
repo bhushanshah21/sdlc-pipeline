@@ -292,12 +292,13 @@ public sealed class WorkflowEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task Cancellation_MidStage_LeavesACheckpoint_ThatRecoveryResumes()
+    public async Task Cancellation_MidStage_LeavesACheckpoint_ThatRecoveryResumes_WhenAutoResumeIsOn()
     {
+        using var h = new EngineHarness(options: new Orchestrator.Configuration.FactoryOptions { AutoResumeInterruptedRuns = true });
         using var cts = new CancellationTokenSource();
-        _h.Agents.Override = async (inv, ct) =>
+        h.Agents.Override = async (inv, ct) =>
         {
-            if (inv.AgentName == AgentCatalog.Planner && _h.Agents.CallsTo(AgentCatalog.Planner) == 1)
+            if (inv.AgentName == AgentCatalog.Planner && h.Agents.CallsTo(AgentCatalog.Planner) == 1)
             {
                 await cts.CancelAsync();
                 await Task.Delay(Timeout.Infinite, ct);
@@ -305,38 +306,39 @@ public sealed class WorkflowEngineTests : IDisposable
 
             return null;
         };
-        var id = await _h.Engine.StartRunAsync("FEAT-001", "tester");
+        var id = await h.Engine.StartRunAsync("FEAT-001", "tester");
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _h.Engine.ExecuteAsync(id, cts.Token));
-        var interrupted = await _h.GetRunAsync(id);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => h.Engine.ExecuteAsync(id, cts.Token));
+        var interrupted = await h.GetRunAsync(id);
         Assert.Equal(WorkflowStage.Planning, interrupted.Stage);
         Assert.True(interrupted.IsExecuting);
         Assert.NotNull(interrupted.IntakeJson);
 
         // Simulates a process restart: the worker calls RecoverInterruptedRunsAsync on start-up.
-        var recovered = await _h.Engine.RecoverInterruptedRunsAsync();
+        var recovered = await h.Engine.RecoverInterruptedRunsAsync();
         Assert.Equal(1, recovered);
-        Assert.Equal(2, _h.Queue.Enqueued.Count(q => q == id));
+        Assert.Equal(2, h.Queue.Enqueued.Count(q => q == id));
 
-        await _h.Engine.ExecuteAsync(id);
-        var run = await _h.GetRunAsync(id);
+        await h.Engine.ExecuteAsync(id);
+        var run = await h.GetRunAsync(id);
         Assert.Equal(WorkflowStage.AwaitingPlanApproval, run.Stage);
-        Assert.Equal(1, _h.Agents.CallsTo(AgentCatalog.Intake));
+        Assert.Equal(1, h.Agents.CallsTo(AgentCatalog.Intake));
         Assert.Contains(run.Steps, s => s.Outcome == StepOutcome.Recovered);
     }
 
     [Fact]
-    public async Task Recovery_RequeuesRunsWaitingInAgentStages_ButNotGatesOrFinishedRuns()
+    public async Task Recovery_WithAutoResume_RequeuesRunsWaitingInAgentStages_ButNotGatesOrFinishedRuns()
     {
-        var atGate = await _h.StartAndRunToPlanApprovalAsync("FEAT-001");
-        var queued = await _h.Engine.StartRunAsync("BUG-001", "tester"); // never executed
-        _h.Queue.Enqueued.Clear();
+        using var h = new EngineHarness(options: new Orchestrator.Configuration.FactoryOptions { AutoResumeInterruptedRuns = true });
+        var atGate = await h.StartAndRunToPlanApprovalAsync("FEAT-001");
+        var queued = await h.Engine.StartRunAsync("BUG-001", "tester"); // never executed
+        h.Queue.Enqueued.Clear();
 
-        var recovered = await _h.Engine.RecoverInterruptedRunsAsync();
+        var recovered = await h.Engine.RecoverInterruptedRunsAsync();
 
         Assert.Equal(1, recovered);
-        Assert.Equal([queued], _h.Queue.Enqueued);
-        Assert.DoesNotContain(atGate, _h.Queue.Enqueued);
+        Assert.Equal([queued], h.Queue.Enqueued);
+        Assert.DoesNotContain(atGate, h.Queue.Enqueued);
     }
 
     [Fact]

@@ -93,7 +93,18 @@ public sealed partial class ClaudeAgentRunner : IAgentRunner
         using var session = _progress.Begin(new AgentProgressStart(invocation.RunId, invocation.AgentName, invocation.Stage, invocation.Attempt,
             paths.WorkspaceDirectory, baseline, dirty));
 
-        var outcome = await RunAttemptsAsync(invocation, paths, arguments, session, cancellationToken).ConfigureAwait(false);
+        AgentRunResult outcome;
+        try
+        {
+            outcome = await RunAttemptsAsync(invocation, paths, arguments, session, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Stopped from the dashboard (or the factory is shutting down): ProcessRunner has ended the CLI's process tree.
+            session.Complete(false, "Stopped before it finished; the agent and its child processes were ended.");
+            throw;
+        }
+
         session.Complete(outcome.Succeeded, outcome.Succeeded
             ? $"Returned a valid {invocation.OutputKind} after {outcome.Duration.TotalSeconds:0}s"
             : FirstLine(outcome.Error));

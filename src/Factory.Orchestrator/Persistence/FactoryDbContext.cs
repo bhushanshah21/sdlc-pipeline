@@ -54,6 +54,8 @@ public sealed class FactoryDbContext(DbContextOptions<FactoryDbContext> options)
             run.Property(r => r.FactoryVersion).HasMaxLength(128);
             run.Property(r => r.PullRequestUrl).HasMaxLength(512);
             run.Property(r => r.PullRequestError).HasMaxLength(2000);
+            run.Property(r => r.PausedBy).HasMaxLength(128);
+            run.Property(r => r.PauseReason).HasMaxLength(512);
 
             run.HasIndex(r => r.Stage);
             run.HasIndex(r => r.ItemId);

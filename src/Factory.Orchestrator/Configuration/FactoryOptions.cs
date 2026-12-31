@@ -32,6 +32,13 @@ public sealed class FactoryOptions
     /// <summary>How many runs the background worker executes at the same time.</summary>
     public int MaxConcurrentRuns { get; set; } = 2;
 
+    /// <summary>
+    /// What happens to runs that were in an agent stage (running or queued) when the factory stopped. False (the default):
+    /// they are paused and wait for someone to press Resume. True: they are queued again from their last checkpoint on start.
+    /// Runs that a person stopped stay paused either way.
+    /// </summary>
+    public bool AutoResumeInterruptedRuns { get; set; }
+
     /// <summary>Apply EF Core migrations when the dashboard starts (handy for local pilots).</summary>
     public bool ApplyMigrationsOnStartup { get; set; }
 

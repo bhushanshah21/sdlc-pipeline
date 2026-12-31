@@ -11,6 +11,9 @@ public enum StepOutcome
     Rejected,
     Resumed,
     Recovered,
+
+    /// <summary>The run was stopped by a person or held after a restart; it waits for Resume. Stored as text, so the order is free.</summary>
+    Paused,
 }
 
 /// <summary>One immutable entry in a run's trace: an agent call, a human decision or a resume.</summary>

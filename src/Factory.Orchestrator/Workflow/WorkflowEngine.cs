@@ -40,8 +40,43 @@ public interface IWorkflowEngine
     /// <summary>Restarts a run at <paramref name="stage"/> from its last saved artifacts.</summary>
     Task<WorkflowRun> ResumeFromStepAsync(Guid runId, WorkflowStage stage, string actor = "system", CancellationToken cancellationToken = default);
 
-    /// <summary>Re-queues runs that were mid-stage when the process stopped. Returns how many were found.</summary>
+    /// <summary>
+    /// Called on start-up for runs that were in an agent stage (running or queued) when the process stopped. By default they are
+    /// paused and wait for Resume; with <see cref="FactoryOptions.AutoResumeInterruptedRuns"/> they are queued again from their
+    /// last checkpoint. Runs a person stopped stay paused. Returns how many runs were paused or queued.
+    /// </summary>
     Task<int> RecoverInterruptedRunsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Stops a run in an agent stage: the running agent and its child processes are ended, the attempt is not counted as a failure,
+    /// and the run stays in its stage, paused, until someone resumes it. A run that is only queued is paused before it starts.
+    /// </summary>
+    Task<StopRunResult> StopAsync(Guid runId, string actor, string? reason = null, CancellationToken cancellationToken = default);
+
+    /// <summary>The kill switch: stops every run that is in an agent stage and not paused yet. Returns how many were stopped.</summary>
+    Task<int> StopAllAsync(string actor, string? reason = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Resumes a paused run in the stage it was stopped in, from its last checkpoint.</summary>
+    Task ResumeAsync(Guid runId, string actor, CancellationToken cancellationToken = default);
+
+    /// <summary>Resumes every paused run. Returns how many were queued.</summary>
+    Task<int> ResumeAllPausedAsync(string actor, CancellationToken cancellationToken = default);
+
+    /// <summary>True while this process is executing a stage of the run (including while a stop is ending its agent).</summary>
+    bool IsRunning(Guid runId);
+}
+
+/// <summary>What <see cref="IWorkflowEngine.StopAsync"/> did.</summary>
+public enum StopRunResult
+{
+    /// <summary>The run was queued or between stages; it is paused now.</summary>
+    Paused,
+
+    /// <summary>An agent was running; it is being ended and the run is paused as soon as it has stopped (usually within seconds).</summary>
+    Stopping,
+
+    /// <summary>The run was already paused; nothing changed.</summary>
+    AlreadyPaused,
 }
 
 public sealed partial class WorkflowEngine : IWorkflowEngine
@@ -61,7 +96,11 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
     private readonly IProjectContextProvider _projects;
     private readonly IPullRequestPublisher? _pullRequests;
     private readonly IMockupCapture _mockups;
-    private readonly ConcurrentDictionary<Guid, byte> _executing = new();
+    private readonly ConcurrentDictionary<Guid, RunControl> _executing = new();
+
+    // Serialises "start executing a run" with "stop a run", so a stop is never lost between the two and the run row
+    // is only written by one of them (the row has a concurrency token).
+    private readonly SemaphoreSlim _control = new(1, 1);
 
     public WorkflowEngine(
         IDbContextFactory<FactoryDbContext> dbFactory,
@@ -178,63 +217,294 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
 
     public async Task ExecuteAsync(Guid runId, CancellationToken cancellationToken = default)
     {
-        if (!_executing.TryAdd(runId, 0))
-        {
-            return; // Already executing in this process.
-        }
-
+        using var control = new RunControl(cancellationToken);
+        await _control.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var keepGoing = true;
-            while (keepGoing)
+            if (!_executing.TryAdd(runId, control))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-                var run = await db.Runs.FirstOrDefaultAsync(r => r.Id == runId, cancellationToken).ConfigureAwait(false);
-                if (run is null || !run.Stage.IsAgentStage())
-                {
-                    if (run is { IsExecuting: true })
-                    {
-                        run.IsExecuting = false;
-                        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                    }
-
-                    return;
-                }
-
-                // Checkpoint: the run is marked as executing before the agent starts, so a crash is detectable.
-                run.IsExecuting = true;
-                run.UpdatedUtc = UtcNow;
-                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                _notifier.Notify(run.Id);
-
-                var stage = run.Stage;
-                var crashed = false;
-                try
-                {
-                    await ExecuteStageAsync(db, run, cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw; // Leave IsExecuting = true; RecoverInterruptedRunsAsync resumes it on next start.
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    LogStageCrashed(_logger, run.Id, stage, ex);
-                    db.ChangeTracker.Clear();
-                    var fresh = await db.Runs.FirstAsync(r => r.Id == runId, CancellationToken.None).ConfigureAwait(false);
-                    await FailAsync(db, fresh, stage, $"Unexpected error in {stage}: {ex.Message}", ex.ToString(), CancellationToken.None).ConfigureAwait(false);
-                    crashed = true;
-                }
-
-                _notifier.Notify(runId);
-                keepGoing = !crashed && run.Stage.IsAgentStage();
+                return; // Already executing in this process.
             }
         }
         finally
         {
-            _executing.TryRemove(runId, out _);
+            _control.Release();
         }
+
+        var paused = false;
+        try
+        {
+            paused = await ExecuteStagesAsync(runId, control, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await _control.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                _executing.TryRemove(runId, out _);
+
+                // A stop that arrived after the last stage finished, but before the run left the table above.
+                if (!paused && control.StopRequest is { } late && !cancellationToken.IsCancellationRequested)
+                {
+                    await PauseAsync(runId, late, stoppedAgent: false, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _control.Release();
+            }
+        }
+    }
+
+    /// <summary>Runs agent stages until a gate, the end, a failure or a stop. Returns true when the run was paused by a stop.</summary>
+    private async Task<bool> ExecuteStagesAsync(Guid runId, RunControl control, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+            var run = await db.Runs.FirstOrDefaultAsync(r => r.Id == runId, cancellationToken).ConfigureAwait(false);
+            if (run is null || !run.Stage.IsAgentStage() || run.IsPaused)
+            {
+                if (run is { IsExecuting: true })
+                {
+                    run.IsExecuting = false;
+                    await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                return false;
+            }
+
+            if (control.StopRequest is { } early)
+            {
+                db.ChangeTracker.Clear();
+                return await PauseAsync(runId, early, stoppedAgent: false, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            // Checkpoint: the run is marked as executing before the agent starts, so a crash is detectable.
+            run.IsExecuting = true;
+            run.UpdatedUtc = UtcNow;
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            _notifier.Notify(run.Id);
+
+            var stage = run.Stage;
+            var crashed = false;
+            try
+            {
+                await ExecuteStageAsync(db, run, control.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw; // Shutting down: leave IsExecuting = true; RecoverInterruptedRunsAsync finds it on next start.
+            }
+            catch (OperationCanceledException) when (control.StopRequest is not null)
+            {
+                // Stopped by a person: the agent's process tree is gone. Nothing from the stopped attempt is saved
+                // (the tracked changes, such as the attempt counter, are dropped), so the attempt does not count.
+                db.ChangeTracker.Clear();
+                return await PauseAsync(runId, control.StopRequest, stoppedAgent: true, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogStageCrashed(_logger, run.Id, stage, ex);
+                db.ChangeTracker.Clear();
+                var fresh = await db.Runs.FirstAsync(r => r.Id == runId, CancellationToken.None).ConfigureAwait(false);
+                await FailAsync(db, fresh, stage, $"Unexpected error in {stage}: {ex.Message}", ex.ToString(), CancellationToken.None).ConfigureAwait(false);
+                crashed = true;
+            }
+
+            _notifier.Notify(runId);
+            if (crashed || !run.Stage.IsAgentStage())
+            {
+                return false;
+            }
+        }
+    }
+
+    public bool IsRunning(Guid runId) => _executing.ContainsKey(runId);
+
+    public async Task<StopRunResult> StopAsync(Guid runId, string actor, string? reason = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        var request = new StopRequest(Clip(actor, 128), string.IsNullOrWhiteSpace(reason) ? null : Clip(reason.Trim(), 400));
+        await _control.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_executing.TryGetValue(runId, out var control))
+            {
+                // The executing loop ends the agent (ProcessRunner kills its whole process tree) and saves the pause itself.
+                control.Stop(request);
+                LogStopRequested(_logger, runId, request.Actor);
+                return StopRunResult.Stopping;
+            }
+
+            await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+            var run = await LoadAsync(db, runId, cancellationToken).ConfigureAwait(false);
+            if (run.IsPaused)
+            {
+                return StopRunResult.AlreadyPaused;
+            }
+
+            if (!run.Stage.IsAgentStage())
+            {
+                throw new InvalidWorkflowTransitionException(
+                    $"Run is at {run.Stage.ToDisplayName()}; only runs in an agent stage can be stopped. Approve or reject it instead.");
+            }
+        }
+        finally
+        {
+            _control.Release();
+        }
+
+        // Not executing here: pause it so the worker skips it when it comes off the queue.
+        await _control.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_executing.TryGetValue(runId, out var started))
+            {
+                started.Stop(request);
+                return StopRunResult.Stopping;
+            }
+
+            await PauseAsync(runId, request, stoppedAgent: false, cancellationToken).ConfigureAwait(false);
+            return StopRunResult.Paused;
+        }
+        finally
+        {
+            _control.Release();
+        }
+    }
+
+    public async Task<int> StopAllAsync(string actor, string? reason = null, CancellationToken cancellationToken = default)
+    {
+        List<Guid> ids;
+        await using (var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false))
+        {
+            ids = await db.Runs.AsNoTracking()
+                .Where(r => !r.IsPaused && (r.Stage == WorkflowStage.Intake
+                    || r.Stage == WorkflowStage.Planning
+                    || r.Stage == WorkflowStage.Designing
+                    || r.Stage == WorkflowStage.Developing
+                    || r.Stage == WorkflowStage.QaTesting
+                    || r.Stage == WorkflowStage.ParallelReview))
+                .Select(r => r.Id)
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        ids = ids.Union(_executing.Keys).ToList();
+        var stopped = 0;
+        foreach (var id in ids)
+        {
+            try
+            {
+                if (await StopAsync(id, actor, reason ?? "Stopped with Stop all.", cancellationToken).ConfigureAwait(false) != StopRunResult.AlreadyPaused)
+                {
+                    stopped++;
+                }
+            }
+            catch (InvalidWorkflowTransitionException)
+            {
+                // Moved to a gate or finished in the meantime: nothing to stop.
+            }
+        }
+
+        return stopped;
+    }
+
+    public async Task ResumeAsync(Guid runId, string actor, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        if (_executing.ContainsKey(runId))
+        {
+            throw new InvalidOperationException("The run is still stopping; its agent is being ended. Try again in a moment.");
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var run = await LoadAsync(db, runId, cancellationToken).ConfigureAwait(false);
+        if (!run.IsPaused)
+        {
+            throw new InvalidWorkflowTransitionException("The run is not paused.");
+        }
+
+        ClearPause(run);
+        run.IsExecuting = false;
+        await AddLogAsync(db, run, StepOutcome.Resumed, actor, $"Resumed {run.Stage.ToDisplayName()} from the last checkpoint.", cancellationToken)
+            .ConfigureAwait(false);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        AfterHumanAction(run);
+    }
+
+    public async Task<int> ResumeAllPausedAsync(string actor, CancellationToken cancellationToken = default)
+    {
+        List<Guid> ids;
+        await using (var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false))
+        {
+            ids = await db.Runs.AsNoTracking().Where(r => r.IsPaused).OrderBy(r => r.PausedUtc).Select(r => r.Id)
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var resumed = 0;
+        foreach (var id in ids.Where(id => !_executing.ContainsKey(id)))
+        {
+            try
+            {
+                await ResumeAsync(id, actor, cancellationToken).ConfigureAwait(false);
+                resumed++;
+            }
+            catch (InvalidWorkflowTransitionException)
+            {
+                // Resumed by someone else in the meantime.
+            }
+        }
+
+        return resumed;
+    }
+
+    /// <summary>Saves the pause with a fresh context. Returns true when the run was paused (false when it had already left its agent stage).</summary>
+    private async Task<bool> PauseAsync(Guid runId, StopRequest request, bool stoppedAgent, CancellationToken ct)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var run = await db.Runs.FirstOrDefaultAsync(r => r.Id == runId, ct).ConfigureAwait(false);
+        if (run is null || !run.Stage.IsAgentStage())
+        {
+            if (run is { IsExecuting: true })
+            {
+                run.IsExecuting = false;
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                _notifier.Notify(runId);
+            }
+
+            return false;
+        }
+
+        var what = stoppedAgent
+            ? $"Stopped by {request.Actor} during {run.Stage.ToDisplayName()}: the agent and its child processes were ended and the attempt is not counted."
+            : $"Paused by {request.Actor} before {run.Stage.ToDisplayName()} started.";
+        MarkPaused(run, request.Actor, request.Reason ?? (stoppedAgent ? "Stopped from the dashboard." : "Paused before the stage started."));
+        await AddLogAsync(db, run, StepOutcome.Paused, request.Actor,
+            Clip(request.Reason is null ? $"{what} Press Resume to continue." : $"{what} Reason: {request.Reason}", 2000), ct).ConfigureAwait(false);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        LogPaused(_logger, runId, run.Stage, request.Actor);
+        _notifier.Notify(runId);
+        return true;
+    }
+
+    private void MarkPaused(WorkflowRun run, string actor, string reason)
+    {
+        run.IsPaused = true;
+        run.IsExecuting = false;
+        run.PausedUtc = UtcNow;
+        run.PausedBy = Clip(actor, 128);
+        run.PauseReason = Clip(reason, 512);
+        run.UpdatedUtc = UtcNow;
+    }
+
+    private static void ClearPause(WorkflowRun run)
+    {
+        run.IsPaused = false;
+        run.PausedUtc = null;
+        run.PausedBy = null;
+        run.PauseReason = null;
     }
 
     public async Task ApproveAsync(Guid runId, string actor, string? comment = null, CancellationToken cancellationToken = default)
@@ -390,6 +660,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
         run.LastErrorStackTrace = null;
         run.IsExecuting = false;
         run.CompletedUtc = null;
+        ClearPause(run);
         if (stage == WorkflowStage.Developing && run.DevAttempts >= WorkflowLimits.MaxDevAttempts)
         {
             run.DevAttempts = 0; // A human override grants a fresh set of attempts.
@@ -411,28 +682,46 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var runs = await db.Runs
-            .Where(r => r.IsExecuting
-                || r.Stage == WorkflowStage.Intake
-                || r.Stage == WorkflowStage.Planning
-                || r.Stage == WorkflowStage.Designing
-                || r.Stage == WorkflowStage.Developing
-                || r.Stage == WorkflowStage.QaTesting
-                || r.Stage == WorkflowStage.ParallelReview)
+            .Where(r => r.IsExecuting || (!r.IsPaused && (r.Stage == WorkflowStage.Intake
+                    || r.Stage == WorkflowStage.Planning
+                    || r.Stage == WorkflowStage.Designing
+                    || r.Stage == WorkflowStage.Developing
+                    || r.Stage == WorkflowStage.QaTesting
+                    || r.Stage == WorkflowStage.ParallelReview)))
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
+        var autoResume = _options.AutoResumeInterruptedRuns;
         var count = 0;
+        var queue = new List<Guid>();
         foreach (var run in runs.Where(r => !_executing.ContainsKey(r.Id)))
         {
             run.IsExecuting = false;
-            await AddLogAsync(db, run, StepOutcome.Recovered, "system",
-                $"Recovered after restart; resuming {run.Stage.ToDisplayName()} from the last checkpoint.", cancellationToken).ConfigureAwait(false);
+            if (run.IsPaused || !run.Stage.IsAgentStage())
+            {
+                continue; // Stopped by a person (or left at a gate): just clear the stale executing flag.
+            }
+
+            if (autoResume)
+            {
+                await AddLogAsync(db, run, StepOutcome.Recovered, "system",
+                    $"Recovered after restart; resuming {run.Stage.ToDisplayName()} from the last checkpoint.", cancellationToken).ConfigureAwait(false);
+                queue.Add(run.Id);
+            }
+            else
+            {
+                MarkPaused(run, "system", $"The factory restarted while this run was in {run.Stage.ToDisplayName()}.");
+                await AddLogAsync(db, run, StepOutcome.Paused, "system",
+                    $"The factory restarted while this run was in {run.Stage.ToDisplayName()}. It is paused at its last checkpoint; press Resume to continue.",
+                    cancellationToken).ConfigureAwait(false);
+            }
+
             count++;
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var run in runs.Where(r => r.Stage.IsAgentStage()))
+        foreach (var id in queue)
         {
-            _queue.Enqueue(run.Id);
+            _queue.Enqueue(id);
         }
 
         return count;
@@ -1301,4 +1590,40 @@ public sealed partial class WorkflowEngine : IWorkflowEngine
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Run {RunId} crashed during {Stage}")]
     private static partial void LogStageCrashed(ILogger logger, Guid runId, WorkflowStage stage, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Stop requested for run {RunId} by {Actor}; ending its agent")]
+    private static partial void LogStopRequested(ILogger logger, Guid runId, string actor);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Run {RunId} paused in {Stage} by {Actor}")]
+    private static partial void LogPaused(ILogger logger, Guid runId, WorkflowStage stage, string actor);
+
+    private sealed record StopRequest(string Actor, string? Reason);
+
+    /// <summary>The cancellation a Stop uses for one executing run, linked to the worker's shutdown token.</summary>
+    private sealed class RunControl(CancellationToken shutdown) : IDisposable
+    {
+        private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+        private StopRequest? _request;
+
+        public CancellationToken Token => _stop.Token;
+
+        public StopRequest? StopRequest => Volatile.Read(ref _request);
+
+        public void Stop(StopRequest request)
+        {
+            if (Interlocked.CompareExchange(ref _request, request, null) is null)
+            {
+                try
+                {
+                    _stop.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Finished in the meantime.
+                }
+            }
+        }
+
+        public void Dispose() => _stop.Dispose();
+    }
 }
